@@ -1,5 +1,12 @@
 import { MapPin, Navigation, Hospital, Zap, Clock, AlertCircle } from 'lucide-react';
-import type { AmbulanceData } from '../App';
+
+interface AmbulanceData {
+  id: string;
+  status: "en-route" | "at-scene" | "offline" | "standby";
+  eta?: string;
+  distance?: string;
+  location?: string;
+}
 
 interface LiveRouteProps {
   vehicleId: string;
