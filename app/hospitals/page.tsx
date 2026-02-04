@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { Building2, Search, Plus, Loader2, ArrowUpDown, Users, UserCheck, Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronDown, Columns3 } from "lucide-react";
 
 type SortField = "hospitalName" | "hospitalId" | "isActive";
@@ -101,21 +102,6 @@ export default function HospitalsPage() {
     const inactiveHospitals = hospitals.filter((h) => h.isActive === 0).length;
     return { totalHospitals, activeHospitals, inactiveHospitals };
   }, [hospitals]);
-
-
-  const handleLogout = () => {
-    logout();
-    router.push("/login");
-  };
-
-  const getInitials = (name: string) => {
-    return name
-      .split(" ")
-      .map((n) => n[0])
-      .join("")
-      .toUpperCase()
-      .slice(0, 2);
-  };
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
