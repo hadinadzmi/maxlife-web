@@ -4,5 +4,8 @@ export interface Hospital {
   createBy: string;
   updateBy: string;
   isActive: number;
+  isDelete?: number;
+  latitude?: number;
+  longitude?: number;
 }
 
