@@ -11,6 +11,10 @@ interface AmbulanceData {
 interface LiveRouteProps {
   vehicleId: string;
   ambulance?: AmbulanceData;
+  originLocation?: string;
+  targetLocation?: string;
+  departedAt?: string;
+  controllers?: TrafficLight[];
 }
 
 interface TrafficLight {
@@ -21,17 +25,10 @@ interface TrafficLight {
   eta: string;
 }
 
-const trafficLights: TrafficLight[] = [
-  { id: 'TL-001', location: 'Jln Sultan Ismail', status: 'green', distance: '0.2 km', eta: 'Passed' },
-  { id: 'TL-002', location: 'Jln Ampang', status: 'green', distance: '0.5 km', eta: 'Passed' },
-  { id: 'TL-003', location: 'Jln Raja Chulan', status: 'green', distance: '1.1 km', eta: '1:30' },
-  { id: 'TL-004', location: 'Jln Tun Razak', status: 'pending', distance: '1.8 km', eta: '2:45' },
-  { id: 'TL-005', location: 'Jln Pahang', status: 'pending', distance: '2.3 km', eta: '3:40' },
-  { id: 'TL-006', location: 'Jln Tunku Abdul Rahman', status: 'inactive', distance: '2.8 km', eta: '4:32' },
-];
-
-export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
+export function LiveRoute({ vehicleId, ambulance, originLocation, targetLocation, departedAt, controllers = [] }: LiveRouteProps) {
   const isEnRoute = ambulance?.status === 'en-route';
+  const totalControllers = controllers.length;
+  const passedControllers = controllers.filter((controller) => controller.status === "green").length;
 
   return (
     <div className="w-80 bg-gradient-to-b from-slate-50 to-slate-100 border-r border-slate-300 flex flex-col overflow-hidden shadow-lg">
@@ -48,7 +45,7 @@ export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
 
       {/* Route Timeline - no scroll */}
       {isEnRoute ? (
-        <div className="flex-1 p-2.5 bg-gradient-to-b from-slate-50 to-slate-100 overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 p-2.5 bg-gradient-to-b from-slate-50 to-slate-100 overflow-hidden flex flex-col">
           {/* Start Point */}
           <div className="flex gap-2 mb-2 flex-shrink-0">
             <div className="flex flex-col items-center">
@@ -58,21 +55,28 @@ export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
               <div className="w-0.5 h-6 bg-gradient-to-b from-pink-400 to-slate-300"></div>
             </div>
             <div className="flex-1 pt-0.5">
-              <div className="text-xs font-semibold text-slate-900">Incident Location</div>
-              <div className="text-xs text-slate-600">Jln Bukit Bintang, KL</div>
-              <div className="text-xs text-green-600 font-medium">Departed at 14:23</div>
+              <div className="text-xs font-semibold text-slate-900">Origin Location</div>
+              <div className="text-xs text-slate-600">{originLocation || "-"}</div>
+              <div className="text-xs text-green-600 font-medium">
+                Departed at {departedAt || "-"}
+              </div>
             </div>
           </div>
 
           {/* Traffic Light Controllers */}
-          <div className="mb-2 flex-shrink-0">
+          <div className="mb-2 flex-1 min-h-0 flex flex-col">
             <div className="flex items-center gap-1.5 mb-2 bg-yellow-50 px-2 py-1 rounded border border-yellow-200">
               <Zap className="w-3 h-3 text-yellow-600" />
               <h3 className="text-xs font-semibold text-yellow-900 uppercase tracking-wide">Traffic Light Controllers</h3>
             </div>
 
-            <div className="space-y-1.5">
-              {trafficLights.map((light, index) => (
+            <div className="flex-1 min-h-0 space-y-1.5 overflow-y-auto pr-1">
+              {controllers.length === 0 ? (
+                <div className="text-xs text-slate-500 bg-white rounded px-2 py-1 border border-slate-200 shadow-sm">
+                  No controllers available
+                </div>
+              ) : (
+                controllers.map((light, index) => (
                 <div key={light.id} className="flex gap-2">
                   <div className="flex flex-col items-center">
                     {/* Traffic Light Icon */}
@@ -95,7 +99,7 @@ export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
                         }`}
                       ></div>
                     </div>
-                    {index < trafficLights.length - 1 && (
+                    {index < controllers.length - 1 && (
                       <div
                         className={`w-0.5 h-4 ${
                           light.status === 'green'
@@ -135,7 +139,8 @@ export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
                     </div>
                   </div>
                 </div>
-              ))}
+              ))
+              )}
             </div>
           </div>
 
@@ -148,8 +153,8 @@ export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
               </div>
             </div>
             <div className="flex-1 pt-4">
-              <div className="text-xs font-semibold text-slate-900">Hospital Kuala Lumpur</div>
-              <div className="text-xs text-slate-600">Jln Pahang, Kuala Lumpur</div>
+              <div className="text-xs font-semibold text-slate-900">Target Location</div>
+              <div className="text-xs text-slate-600">{targetLocation || "-"}</div>
               <div className="text-xs text-blue-600 font-medium">ETA: {ambulance?.eta || '4:32'} minutes</div>
             </div>
           </div>
@@ -185,17 +190,9 @@ export function LiveRoute({ vehicleId, ambulance }: LiveRouteProps) {
               <div className="text-xs text-slate-600 mb-0.5">Total Distance</div>
               <div className="text-sm font-bold text-slate-900">{ambulance?.distance || '2.8'} km</div>
             </div>
-            <div className="bg-gradient-to-br from-slate-50 to-slate-100 border border-slate-300 rounded-lg p-1.5 shadow-sm">
-              <div className="text-xs text-slate-600 mb-0.5">Avg Speed</div>
-              <div className="text-sm font-bold text-slate-900">65 km/h</div>
-            </div>
             <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-300 rounded-lg p-1.5 shadow-sm">
               <div className="text-xs text-green-700 mb-0.5">Lights Passed</div>
-              <div className="text-sm font-bold text-green-700">3/6</div>
-            </div>
-            <div className="bg-gradient-to-br from-green-50 to-green-100 border border-green-300 rounded-lg p-1.5 shadow-sm">
-              <div className="text-xs text-green-700 mb-0.5">Time Saved</div>
-              <div className="text-sm font-bold text-green-700">~2 min</div>
+              <div className="text-sm font-bold text-green-700">{passedControllers}/{totalControllers}</div>
             </div>
           </div>
         ) : (

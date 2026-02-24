@@ -8,7 +8,7 @@ import Image from "next/image";
 import Logo from '../app/public/images/itmax-life-icon.png';
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { LogOut, User as UserIcon, Settings } from "lucide-react";
+import { LogOut, SettingsIcon, User as UserIcon } from "lucide-react";
 
 export function AppHeader() {
   const router = useRouter();
@@ -64,13 +64,13 @@ export function AppHeader() {
         </div>
         <div className={`flex-1 items-center mt-8 md:mt-0 md:flex ${navState ? 'block' : 'hidden'}`}>
           <ul className="justify-center items-center space-y-6 md:flex md:space-x-6 md:space-y-0">
-            <li className="text-gray-700 dark:text-gray-300 hover:text-red-600 dark:hover:text-red-400">
-              <Link href="/dashboard" className="block font-medium">
-                Dashboard
-              </Link>
-            </li>
             {isAdmin && (
               <>
+                <li className="text-gray-700 dark:text-gray-300 hover:text-red-600 dark:hover:text-red-400">
+                  <Link href="/dashboard" className="block font-medium">
+                    Dashboard
+                  </Link>
+                </li>
                 <li className="text-gray-700 dark:text-gray-300 hover:text-red-600 dark:hover:text-red-400">
                   <Link href="/users" className="block font-medium">
                     Users
@@ -109,12 +109,13 @@ export function AppHeader() {
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuLabel>My Account</DropdownMenuLabel>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem>
+                <DropdownMenuItem onClick={() => router.push("/dashboard")}>
                   <UserIcon className="mr-2 h-4 w-4" />
-                  <span>Profile</span>
+                  <span>Dashboard</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem>
-                  <Settings className="mr-2 h-4 w-4" />
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => router.push("/settings")}>
+                  <SettingsIcon className="mr-2 h-4 w-4" />
                   <span>Settings</span>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />

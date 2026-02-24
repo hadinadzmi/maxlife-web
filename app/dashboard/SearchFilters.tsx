@@ -3,7 +3,10 @@ import { Search, Truck } from 'lucide-react';
 interface AmbulanceData {
   id: string;
   status: string;
+  vehicleNo?: string;
+  vehicleType?: string;
 }
+
 
 interface SearchFiltersProps {
   selectedVehicle: string;
@@ -26,19 +29,7 @@ export function SearchFilters({
 }: SearchFiltersProps) {
   return (
     <div className="bg-white border-b border-slate-300 px-6 py-3 shadow-md">
-      <div className="flex items-center gap-3">
-        {/* Search Bar */}
-        <div className="flex-1 relative">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Search incidents, locations, or reports..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-slate-50 border border-slate-300 rounded-lg pl-10 pr-4 py-2 text-sm text-slate-900 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent shadow-sm"
-          />
-        </div>
-
+      <div className="flex items-center gap-3 justify-end">
         {/* Vehicle ID Filter */}
         <div className="relative">
           <Truck className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none z-10" />
@@ -47,9 +38,12 @@ export function SearchFilters({
             onChange={(e) => setSelectedVehicle(e.target.value)}
             className="bg-slate-50 border border-slate-300 rounded-lg pl-10 pr-8 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent appearance-none cursor-pointer shadow-sm"
           >
+            <option value="" disabled>
+              Select vehicle
+            </option>
             {ambulances.map((ambulance) => (
               <option key={ambulance.id} value={ambulance.id}>
-                {ambulance.id} • {ambulance.status === 'en-route' ? 'En Route' : ambulance.status === 'at-scene' ? 'At Scene' : ambulance.status === 'standby' ? 'Standby' : 'Offline'}
+                {ambulance.vehicleNo || ambulance.id}{ambulance.vehicleType ? ` - ${ambulance.vehicleType}` : ''} • {ambulance.status === 'en-route' ? 'En Route' : ambulance.status === 'at-scene' ? 'At Scene' : ambulance.status === 'standby' ? 'Standby' : 'Offline'}
               </option>
             ))}
           </select>
