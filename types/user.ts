@@ -5,6 +5,8 @@ export interface User {
   role: "admin" | "user";
   createdAt: string;
   hospital_id?: number;
+  activated?: number;
+  userEnable?: number;
 }
 
 export interface AuthContextType {

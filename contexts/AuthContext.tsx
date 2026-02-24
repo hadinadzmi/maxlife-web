@@ -14,10 +14,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const storedUser = localStorage.getItem("maxlife_user");
     const storedToken = localStorage.getItem("maxlife_token");
     if (storedUser && storedToken) {
-      setUser(JSON.parse(storedUser));
-      setIsAuthenticated(true);
+      // Validate token by making a test API call
+      validateToken(storedToken, JSON.parse(storedUser));
     }
   }, []);
+
+  const validateToken = async (token: string, userData: User) => {
+    try {
+      // Test the token with a simple API call
+      const response = await fetch(`${API_BASE_URL}/hospital/getAll/${userData.id}`, {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (response.ok) {
+        // Token is valid
+        setUser(userData);
+        setIsAuthenticated(true);
+      } else {
+        // Token is invalid or expired
+        localStorage.removeItem("maxlife_user");
+        localStorage.removeItem("maxlife_token");
+        setUser(null);
+        setIsAuthenticated(false);
+      }
+    } catch (error) {
+      // Error validating token
+      localStorage.removeItem("maxlife_user");
+      localStorage.removeItem("maxlife_token");
+      setUser(null);
+      setIsAuthenticated(false);
+    }
+  };
 
   const login = async (username: string, password: string): Promise<boolean> => {
     try {
@@ -44,7 +75,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         name: data.user.userName,
         role: data.user.role_id === 1 ? "admin" : "user",
         createdAt: new Date().toISOString(),
-        hospital_id: data.user.hospital_id,
+        hospital_id: Number.isFinite(Number(data.user.hospital_id ?? data.user.hospitalId ?? data.user.hospitalID))
+          ? Number(data.user.hospital_id ?? data.user.hospitalId ?? data.user.hospitalID)
+          : undefined,
       };
 
       setUser(loggedInUser);

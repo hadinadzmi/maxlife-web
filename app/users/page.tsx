@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { User } from "@/types/user";
+import { Hospital } from "@/types/hospital";
 import { apiRequest } from "@/lib/api";
 import { AppHeader } from "@/components/AppHeader";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -21,6 +22,8 @@ interface UserFormData {
   email: string;
   password: string;
   role: "admin" | "user";
+  status: 0 | 1;
+  hospitalId: number;
 }
 
 type SortField = "name" | "email" | "role" | "createdAt";
@@ -39,11 +42,14 @@ export default function DashboardPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 5;
   const [isLoading, setIsLoading] = useState(false);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hospitalCount, setHospitalCount] = useState(0);
+  const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [columnVisibility, setColumnVisibility] = useState({
     email: true,
     role: true,
+    status: true,
     createdAt: true,
   });
 
@@ -64,9 +70,8 @@ export default function DashboardPage() {
         blob.animate(
           [
             {
-              transform: `translate(${
-                ev.clientX - rec.left - rec.width / 2
-              }px, ${ev.clientY - rec.top - rec.height / 2}px)`
+              transform: `translate(${ev.clientX - rec.left - rec.width / 2
+                }px, ${ev.clientY - rec.top - rec.height / 2}px)`
             }
           ],
           {
@@ -88,6 +93,8 @@ export default function DashboardPage() {
     email: "",
     password: "",
     role: "user",
+    status: 1,
+    hospitalId: 1,
   });
 
   useEffect(() => {
@@ -97,68 +104,84 @@ export default function DashboardPage() {
       return;
     }
 
-    const fetchUsers = async () => {
-      try {
-        setIsLoading(true);
-        setError(null);
-
-        const userId = currentUser?.id;
-
-        if (!userId) {
-          setIsLoading(false);
-          return;
-        }
-
-        const url = `/admin/getAll/user/${userId}`;
-        const response = await apiRequest<any>(url, {
-          method: "GET",
-        });
-
-        const mappedUsers: User[] = Array.isArray(response)
-          ? response.map((apiUser: any) => ({
-              id: apiUser.userId || apiUser.id,
-              email: apiUser.email,
-              name: apiUser.userName || apiUser.name,
-              role: apiUser.role_id === 1 ? "admin" : "user",
-              createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
-            }))
-          : response.users
-            ? response.users.map((apiUser: any) => ({
-                id: apiUser.userId || apiUser.id,
-                email: apiUser.email,
-                name: apiUser.userName || apiUser.name,
-                role: apiUser.role_id === 1 ? "admin" : "user",
-                createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
-              }))
-            : [];
-        setUsers(mappedUsers);
-      } catch (err) {
-        console.error("Failed to fetch users - Full Error:", err);
-        setError(`Failed to load users: ${err instanceof Error ? err.message : 'Unknown error'}`);
-        setUsers([]);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    const fetchHospitals = async () => {
-      try {
-        const userId = currentUser?.id;
-        if (!userId) return;
-
-        const response = await apiRequest<any[]>(`/hospital/getAll/${userId}`, {
-          method: "GET",
-        });
-
-        setHospitalCount(response.length);
-      } catch (err) {
-        console.error("Failed to fetch hospitals:", err);
-      }
-    };
-
     fetchUsers();
     fetchHospitals();
   }, [isAuthenticated, router, currentUser]);
+
+  const normalizeStatus = (value: unknown): 0 | 1 => {
+    if (value === 1 || value === "1" || value === true) return 1;
+    return 0;
+  };
+
+  const fetchUsers = async () => {
+    try {
+      setIsLoading(true);
+      setError(null);
+
+      const userId = currentUser?.id;
+
+      if (!userId) {
+        setIsLoading(false);
+        return;
+      }
+
+      const url = `/admin/getAll/user/${userId}`;
+      const response = await apiRequest<any>(url, {
+        method: "GET",
+      });
+
+      const mappedUsers: User[] = Array.isArray(response)
+        ? response.map((apiUser: any) => ({
+          id: apiUser.userId || apiUser.id,
+          email: apiUser.email,
+          name: apiUser.userName || apiUser.name,
+          role: apiUser.role_id === 1 ? "admin" : "user",
+          createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
+          activated: normalizeStatus(apiUser.activated),
+          userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
+          hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,
+        }))
+        : response.users
+          ? response.users.map((apiUser: any) => ({
+            id: apiUser.userId || apiUser.id,
+            email: apiUser.email,
+            name: apiUser.userName || apiUser.name,
+            role: apiUser.role_id === 1 ? "admin" : "user",
+            createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
+            activated: normalizeStatus(apiUser.activated),
+            userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
+            hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,
+          }))
+          : [];
+      setUsers(mappedUsers.filter((user) => user.activated === 1));
+    } catch (err) {
+      console.error("Failed to fetch users - Full Error:", err);
+      setError(`Failed to load users: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      setUsers([]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const fetchHospitals = async () => {
+    try {
+      const userId = currentUser?.id;
+      if (!userId) return;
+
+      const response = await apiRequest<any[]>(`/hospital/getAll/${userId}`, {
+        method: "GET",
+      });
+
+      const activeHospitals: Hospital[] = Array.isArray(response)
+        ? response.filter((h) => h.isDelete !== 1)
+        : [];
+
+      setHospitals(activeHospitals);
+      setHospitalCount(activeHospitals.length);
+    } catch (err) {
+      console.error("Failed to fetch hospitals:", err);
+    }
+  };
 
   const filteredAndSortedUsers = useMemo(() => {
     let filtered = users.filter((user) => {
@@ -210,20 +233,31 @@ export default function DashboardPage() {
 
   const openAddModal = () => {
     setEditingUser(null);
-    setFormData({ name: "", email: "", password: "", role: "user" });
+    const defaultHospitalId = hospitals[0]?.hospitalId ?? 1;
+    setFormData({ name: "", email: "", password: "", role: "user", status: 1, hospitalId: defaultHospitalId });
     setIsModalOpen(true);
   };
 
   const openEditModal = (user: User) => {
     setEditingUser(user);
-    setFormData({ name: user.name, email: user.email, password: "", role: user.role });
+    const fallbackHospitalId = hospitals[0]?.hospitalId ?? 1;
+    setFormData({
+      name: user.name,
+      email: user.email,
+      password: "",
+      role: user.role,
+      hospitalId: user.hospital_id ?? fallbackHospitalId,
+      status: normalizeStatus(user.userEnable),
+
+    });
     setIsModalOpen(true);
   };
 
   const closeModal = () => {
     setIsModalOpen(false);
     setEditingUser(null);
-    setFormData({ name: "", email: "", password: "", role: "user" });
+    const defaultHospitalId = hospitals[0]?.hospitalId ?? 1;
+    setFormData({ name: "", email: "", password: "", role: "user", status: 1, hospitalId: defaultHospitalId });
   };
 
   const handleSort = (field: SortField) => {
@@ -263,13 +297,34 @@ export default function DashboardPage() {
     e.preventDefault();
 
     if (editingUser) {
-      // Optionally implement edit logic for updating user
-      setUsers(users.map(u =>
-        u.id === editingUser.id
-          ? { ...u, ...formData }
-          : u
-      ));
-      closeModal();
+      try {
+        const issuedBy = currentUser?.id;
+
+        if (!issuedBy) {
+          alert("Missing admin information. Please log in again.");
+          return;
+        }
+
+        const requestBody = {
+          userId: editingUser.id,
+          userName: formData.name,
+          email: formData.email,
+          roleId: formData.role === "admin" ? 1 : 2,
+          hospitalId: formData.hospitalId,
+          userEnable: normalizeStatus(formData.status),
+        };
+
+        await apiRequest(`/admin/${issuedBy}/editByAdmin/${editingUser.id}`, {
+          method: "PUT",
+          body: JSON.stringify(requestBody),
+        });
+
+        await fetchUsers();
+        closeModal();
+      } catch (err) {
+        alert("Failed to update user. Please try again.");
+        console.error(err);
+      }
       return;
     }
 
@@ -280,8 +335,9 @@ export default function DashboardPage() {
         password: formData.password,
         email: formData.email,
         roleId: formData.role === "admin" ? 1 : 2,
-        hospitalId: 4,
+        hospitalId: formData.hospitalId,
         createdBy: currentUser?.name || "admin",
+        userEnable: 1,
       };
 
       await apiRequest("/admin/add/user", {
@@ -289,20 +345,37 @@ export default function DashboardPage() {
         body: JSON.stringify(requestBody),
       });
 
-      // Optionally, refresh user list after adding
-      setFormData({ name: "", email: "", password: "", role: "user" });
+      await fetchUsers();
+      const defaultHospitalId = hospitals[0]?.hospitalId ?? 1;
+      setFormData({ name: "", email: "", password: "", role: "user", status: 1, hospitalId: defaultHospitalId });
       closeModal();
-      // Optionally, refetch users from API
-      // fetchUsers();
     } catch (err) {
       alert("Failed to add user. Please try again.");
       console.error(err);
     }
   };
 
-  const handleDelete = (userId: string) => {
-    if (confirm("Are you sure you want to delete this user?")) {
-      setUsers(users.filter(u => u.id !== userId));
+  const handleDelete = async (userId: string) => {
+    if (!confirm("Are you sure you want to delete this user?")) return;
+
+    try {
+      setDeletingUserId(userId);
+      const issuedBy = currentUser?.id;
+      if (!issuedBy) {
+        alert("Missing admin information. Please log in again.");
+        return;
+      }
+
+      await apiRequest(`/admin/delete/user/${userId}/${issuedBy}`, {
+        method: "PUT",
+      });
+
+      await fetchUsers();
+    } catch (err) {
+      console.error("Failed to delete user:", err);
+      alert("Failed to delete user. Please try again.");
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -442,6 +515,14 @@ export default function DashboardPage() {
                       Role
                     </DropdownMenuCheckboxItem>
                     <DropdownMenuCheckboxItem
+                      checked={columnVisibility.status}
+                      onCheckedChange={(value) =>
+                        setColumnVisibility({ ...columnVisibility, status: value })
+                      }
+                    >
+                      Status
+                    </DropdownMenuCheckboxItem>
+                    <DropdownMenuCheckboxItem
                       checked={columnVisibility.createdAt}
                       onCheckedChange={(value) =>
                         setColumnVisibility({ ...columnVisibility, createdAt: value })
@@ -456,194 +537,219 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent>
 
-          {/* Users Table - shadcn/ui */}
-          <div className="overflow-hidden rounded-lg border">
-            <Table>
-              <TableHeader className="bg-muted sticky top-0 z-10">
-                <TableRow>
-                  <TableHead>
-                    <Button
-                      variant="ghost"
-                      onClick={() => handleSort("name")}
-                      className="flex items-center gap-1 hover:text-foreground"
-                    >
-                      User
-                      {sortField === "name" && (
-                        <ArrowUpDown className="ml-2 h-4 w-4" />
-                      )}
-                    </Button>
-                  </TableHead>
-                  {columnVisibility.email && (
-                    <TableHead>
-                      <Button
-                        variant="ghost"
-                        onClick={() => handleSort("email")}
-                        className="flex items-center gap-1 hover:text-foreground"
-                      >
-                        Email
-                        {sortField === "email" && (
-                          <ArrowUpDown className="ml-2 h-4 w-4" />
-                        )}
-                      </Button>
-                    </TableHead>
-                  )}
-                  {columnVisibility.role && (
-                    <TableHead>
-                      <Button
-                        variant="ghost"
-                        onClick={() => handleSort("role")}
-                        className="flex items-center gap-1 hover:text-foreground"
-                      >
-                        Role
-                        {sortField === "role" && (
-                          <ArrowUpDown className="ml-2 h-4 w-4" />
-                        )}
-                      </Button>
-                    </TableHead>
-                  )}
-                  {columnVisibility.createdAt && (
-                    <TableHead>
-                      <Button
-                        variant="ghost"
-                        onClick={() => handleSort("createdAt")}
-                        className="flex items-center gap-1 hover:text-foreground"
-                      >
-                        Created At
-                        {sortField === "createdAt" && (
-                          <ArrowUpDown className="ml-2 h-4 w-4" />
-                        )}
-                      </Button>
-                    </TableHead>
-                  )}
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {isLoading ? (
+            {/* Users Table - shadcn/ui */}
+            <div className="overflow-hidden rounded-lg border">
+              <Table>
+                <TableHeader className="bg-muted sticky top-0 z-10">
                   <TableRow>
-                    <TableCell colSpan={5} className="h-24 text-center">
-                      <div className="flex flex-col items-center justify-center">
-                        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-                        <p className="mt-2 text-sm text-muted-foreground">Loading users...</p>
-                      </div>
-                    </TableCell>
+                    <TableHead>
+                      <Button
+                        variant="ghost"
+                        onClick={() => handleSort("name")}
+                        className="flex items-center gap-1 hover:text-foreground"
+                      >
+                        User
+                        {sortField === "name" && (
+                          <ArrowUpDown className="ml-2 h-4 w-4" />
+                        )}
+                      </Button>
+                    </TableHead>
+                    {columnVisibility.email && (
+                      <TableHead>
+                        <Button
+                          variant="ghost"
+                          onClick={() => handleSort("email")}
+                          className="flex items-center gap-1 hover:text-foreground"
+                        >
+                          Email
+                          {sortField === "email" && (
+                            <ArrowUpDown className="ml-2 h-4 w-4" />
+                          )}
+                        </Button>
+                      </TableHead>
+                    )}
+                    {columnVisibility.role && (
+                      <TableHead>
+                        <Button
+                          variant="ghost"
+                          onClick={() => handleSort("role")}
+                          className="flex items-center gap-1 hover:text-foreground"
+                        >
+                          Role
+                          {sortField === "role" && (
+                            <ArrowUpDown className="ml-2 h-4 w-4" />
+                          )}
+                        </Button>
+                      </TableHead>
+                    )}
+                    {columnVisibility.status && (
+                      <TableHead>Status</TableHead>
+                    )}
+                    {columnVisibility.createdAt && (
+                      <TableHead>
+                        <Button
+                          variant="ghost"
+                          onClick={() => handleSort("createdAt")}
+                          className="flex items-center gap-1 hover:text-foreground"
+                        >
+                          Created At
+                          {sortField === "createdAt" && (
+                            <ArrowUpDown className="ml-2 h-4 w-4" />
+                          )}
+                        </Button>
+                      </TableHead>
+                    )}
+                    <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
-                ) : paginatedUsers.length > 0 ? (
-                  paginatedUsers.map((user) => (
-                    <TableRow key={user.id}>
-                      <TableCell>
-                        <div className="flex items-center gap-3">
-                          <Avatar>
-                            <AvatarFallback className={getAvatarColor(user.name)}>
-                              {getInitials(user.name)}
-                            </AvatarFallback>
-                          </Avatar>
-                          <div>
-                            <div className="font-medium">{user.name}</div>
-                            <div className="text-sm text-muted-foreground">{user.email}</div>
-                          </div>
+                </TableHeader>
+                <TableBody>
+                  {isLoading ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="h-24 text-center">
+                        <div className="flex flex-col items-center justify-center">
+                          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                          <p className="mt-2 text-sm text-muted-foreground">Loading users...</p>
                         </div>
                       </TableCell>
-                      {columnVisibility.email && <TableCell>{user.email}</TableCell>}
-                      {columnVisibility.role && (
+                    </TableRow>
+                  ) : paginatedUsers.length > 0 ? (
+                    paginatedUsers.map((user) => (
+                      <TableRow key={user.id}>
                         <TableCell>
-                          <Badge variant={user.role === "admin" ? "default" : "secondary"}>
-                            {user.role}
-                          </Badge>
+                          <div className="flex items-center gap-3">
+                            <Avatar>
+                              <AvatarFallback className={getAvatarColor(user.name)}>
+                                {getInitials(user.name)}
+                              </AvatarFallback>
+                            </Avatar>
+                            <div>
+                              <div className="font-medium">{user.name}</div>
+                              <div className="text-sm text-muted-foreground">{user.email}</div>
+                            </div>
+                          </div>
                         </TableCell>
-                      )}
-                      {columnVisibility.createdAt && (
-                        <TableCell>{new Date(user.createdAt).toLocaleDateString()}</TableCell>
-                      )}
-                      <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openEditModal(user)}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleDelete(user.id)}
-                          className="text-destructive hover:text-destructive"
-                        >
-                          Delete
-                        </Button>
+                        {columnVisibility.email && <TableCell>{user.email}</TableCell>}
+                        {columnVisibility.role && (
+                          <TableCell>
+                            <Badge
+                              className={
+                                user.role === "admin"
+                                  ? "bg-purple-100 text-purple-700 hover:bg-purple-200"
+                                  : "bg-blue-100 text-blue-700 hover:bg-blue-200"
+                              }
+                            >
+                              {user.role === "admin" ? "Admin" : "User"}
+                            </Badge>
+                          </TableCell>
+                        )}
+
+                        {columnVisibility.status && (
+                          <TableCell>
+                            <Badge className={user.userEnable === 1 ? "bg-green-100 text-green-800 hover:bg-green-200" : "bg-amber-100 text-amber-800 hover:bg-amber-200"}>
+                              {user.userEnable === 1 ? "Active" : "Inactive"}
+                            </Badge>
+                          </TableCell>
+                        )}
+                        {columnVisibility.createdAt && (
+                          <TableCell>{new Date(user.createdAt).toLocaleDateString()}</TableCell>
+                        )}
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openEditModal(user)}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleDelete(user.id)}
+                            disabled={deletingUserId === user.id}
+                            className="text-destructive hover:text-destructive"
+                          >
+                            {deletingUserId === user.id ? (
+                              <span className="inline-flex items-center gap-2">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Deleting
+                              </span>
+                            ) : (
+                              "Delete"
+                            )}
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  ) : (
+                    <TableRow>
+                      <TableCell colSpan={5} className="h-24 text-center">
+                        <p className="text-sm text-muted-foreground">No users found matching your criteria.</p>
                       </TableCell>
                     </TableRow>
-                  ))
-                ) : (
-                  <TableRow>
-                    <TableCell colSpan={5} className="h-24 text-center">
-                      <p className="text-sm text-muted-foreground">No users found matching your criteria.</p>
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-
-          {/* Pagination */}
-          {totalPages > 1 && (
-            <div className="flex items-center justify-between px-4 pt-4">
-              <div className="text-muted-foreground hidden flex-1 text-sm lg:flex">
-                Showing <span className="font-medium">{(currentPage - 1) * itemsPerPage + 1}</span> to{" "}
-                <span className="font-medium">
-                  {Math.min(currentPage * itemsPerPage, filteredAndSortedUsers.length)}
-                </span>{" "}
-                of <span className="font-medium">{filteredAndSortedUsers.length}</span> results
-              </div>
-              <div className="flex w-full items-center gap-8 lg:w-fit">
-                <div className="flex w-fit items-center justify-center text-sm font-medium">
-                  Page {currentPage} of {totalPages}
-                </div>
-                <div className="ml-auto flex items-center gap-2 lg:ml-0">
-                  <Button
-                    variant="outline"
-                    className="hidden h-8 w-8 p-0 lg:flex"
-                    size="icon"
-                    onClick={() => setCurrentPage(1)}
-                    disabled={currentPage === 1}
-                  >
-                    <span className="sr-only">Go to first page</span>
-                    <ChevronsLeft className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="h-8 w-8"
-                    size="icon"
-                    onClick={() => setCurrentPage(currentPage - 1)}
-                    disabled={currentPage === 1}
-                  >
-                    <span className="sr-only">Go to previous page</span>
-                    <ChevronLeft className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="h-8 w-8"
-                    size="icon"
-                    onClick={() => setCurrentPage(currentPage + 1)}
-                    disabled={currentPage === totalPages}
-                  >
-                    <span className="sr-only">Go to next page</span>
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="hidden h-8 w-8 p-0 lg:flex"
-                    size="icon"
-                    onClick={() => setCurrentPage(totalPages)}
-                    disabled={currentPage === totalPages}
-                  >
-                    <span className="sr-only">Go to last page</span>
-                    <ChevronsRight className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
+                  )}
+                </TableBody>
+              </Table>
             </div>
-          )}
+
+            {/* Pagination */}
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between px-4 pt-4">
+                <div className="text-muted-foreground hidden flex-1 text-sm lg:flex">
+                  Showing <span className="font-medium">{(currentPage - 1) * itemsPerPage + 1}</span> to{" "}
+                  <span className="font-medium">
+                    {Math.min(currentPage * itemsPerPage, filteredAndSortedUsers.length)}
+                  </span>{" "}
+                  of <span className="font-medium">{filteredAndSortedUsers.length}</span> results
+                </div>
+                <div className="flex w-full items-center gap-8 lg:w-fit">
+                  <div className="flex w-fit items-center justify-center text-sm font-medium">
+                    Page {currentPage} of {totalPages}
+                  </div>
+                  <div className="ml-auto flex items-center gap-2 lg:ml-0">
+                    <Button
+                      variant="outline"
+                      className="hidden h-8 w-8 p-0 lg:flex"
+                      size="icon"
+                      onClick={() => setCurrentPage(1)}
+                      disabled={currentPage === 1}
+                    >
+                      <span className="sr-only">Go to first page</span>
+                      <ChevronsLeft className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-8 w-8"
+                      size="icon"
+                      onClick={() => setCurrentPage(currentPage - 1)}
+                      disabled={currentPage === 1}
+                    >
+                      <span className="sr-only">Go to previous page</span>
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-8 w-8"
+                      size="icon"
+                      onClick={() => setCurrentPage(currentPage + 1)}
+                      disabled={currentPage === totalPages}
+                    >
+                      <span className="sr-only">Go to next page</span>
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="hidden h-8 w-8 p-0 lg:flex"
+                      size="icon"
+                      onClick={() => setCurrentPage(totalPages)}
+                      disabled={currentPage === totalPages}
+                    >
+                      <span className="sr-only">Go to last page</span>
+                      <ChevronsRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       </main>
@@ -686,20 +792,22 @@ export default function DashboardPage() {
                   placeholder="Enter username"
                 />
               </div>
-              <div>
-                <label htmlFor="password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Password
-                </label>
-                <input
-                  id="password"
-                  type="password"
-                  required
-                  value={formData.password}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-700 dark:text-white transition-all"
-                  placeholder="Enter password"
-                />
-              </div>
+              {!editingUser && (
+                <div>
+                  <label htmlFor="password" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    Password
+                  </label>
+                  <input
+                    id="password"
+                    type="password"
+                    required
+                    value={formData.password}
+                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-700 dark:text-white transition-all"
+                    placeholder="Enter password"
+                  />
+                </div>
+              )}
               <div>
                 <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                   Email
@@ -726,6 +834,44 @@ export default function DashboardPage() {
                 >
                   <option value="user">User</option>
                   <option value="admin">Admin</option>
+                </select>
+              </div>
+              {editingUser && (
+                <div>
+                  <label htmlFor="status" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    Status
+                  </label>
+                  <select
+                    id="status"
+                    value={formData.status}
+                    onChange={(e) => setFormData({ ...formData, status: parseInt(e.target.value, 10) as 0 | 1 })}
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-700 dark:text-white transition-all"
+                  >
+                    <option value={1}>Active</option>
+                    <option value={0}>Inactive</option>
+                  </select>
+                </div>
+              )}
+              <div>
+                <label htmlFor="hospitalId" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  Hospital
+                </label>
+                <select
+                  id="hospitalId"
+                  required
+                  value={formData.hospitalId}
+                  onChange={(e) => setFormData({ ...formData, hospitalId: parseInt(e.target.value, 10) })}
+                  className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-700 dark:text-white transition-all"
+                >
+                  {hospitals.length === 0 ? (
+                    <option value={formData.hospitalId}>No hospitals found</option>
+                  ) : (
+                    hospitals.map((hospital) => (
+                      <option key={hospital.hospitalId} value={hospital.hospitalId}>
+                        {hospital.hospitalName}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <div className="flex justify-end space-x-3 mt-6">
