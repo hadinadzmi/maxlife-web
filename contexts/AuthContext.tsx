@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { User, AuthContextType } from "@/types/user";
 import { API_BASE_URL } from "@/lib/api";
+import { getRoleLabel } from "@/lib/utils";
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -73,7 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         id: data.user.userId,
         email: data.user.email,
         name: data.user.userName,
-        role: data.user.role_id === 1 ? "admin" : "user",
+        role: getRoleLabel(data.user),
         createdAt: new Date().toISOString(),
         hospital_id: Number.isFinite(Number(data.user.hospital_id ?? data.user.hospitalId ?? data.user.hospitalID))
           ? Number(data.user.hospital_id ?? data.user.hospitalId ?? data.user.hospitalID)

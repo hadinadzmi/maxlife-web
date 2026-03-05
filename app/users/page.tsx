@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuTrigger, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Users, Building2, UserCheck, Activity, Search, Plus, Loader2, ArrowUpDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronDown, Columns3 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { getRoleLabel } from "@/lib/utils";
 
 interface UserFormData {
   name: string;
@@ -131,11 +132,11 @@ export default function DashboardPage() {
       });
 
       const mappedUsers: User[] = Array.isArray(response)
-        ? response.map((apiUser: any) => ({
+          ? response.map((apiUser: any) => ({
           id: apiUser.userId || apiUser.id,
           email: apiUser.email,
           name: apiUser.userName || apiUser.name,
-          role: apiUser.role_id === 1 ? "admin" : "user",
+          role: getRoleLabel(apiUser),
           createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
           activated: normalizeStatus(apiUser.activated),
           userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
@@ -146,7 +147,7 @@ export default function DashboardPage() {
             id: apiUser.userId || apiUser.id,
             email: apiUser.email,
             name: apiUser.userName || apiUser.name,
-            role: apiUser.role_id === 1 ? "admin" : "user",
+            role: getRoleLabel(apiUser),
             createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
             activated: normalizeStatus(apiUser.activated),
             userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
