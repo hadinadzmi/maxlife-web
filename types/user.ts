@@ -2,7 +2,8 @@ export interface User {
   id: string;
   email: string;
   name: string;
-  role: "admin" | "user";
+  role: string;
+  role_id: number;
   createdAt: string;
   hospital_id?: number;
   activated?: number;

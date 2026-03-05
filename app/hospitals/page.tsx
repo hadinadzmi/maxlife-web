@@ -3,7 +3,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
-import { getRoleLabel } from "@/lib/utils";
 import { Hospital } from "@/types/hospital";
 import { User } from "@/types/user";
 import { apiRequest } from "@/lib/api";
@@ -278,7 +277,7 @@ export default function HospitalsPage() {
             id: apiUser.userId || apiUser.id,
             email: apiUser.email,
             name: apiUser.userName || apiUser.name,
-            role: getRoleLabel(apiUser),
+            role: apiUser.role_id === 1 ? "admin" : "user",
             createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
             activated: apiUser.activated ?? apiUser.userEnable,
             hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,
@@ -288,7 +287,7 @@ export default function HospitalsPage() {
               id: apiUser.userId || apiUser.id,
               email: apiUser.email,
               name: apiUser.userName || apiUser.name,
-              role: getRoleLabel(apiUser),
+              role: apiUser.role_id === 1 ? "admin" : "user",
               createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
               activated: apiUser.activated ?? apiUser.userEnable,
               hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,

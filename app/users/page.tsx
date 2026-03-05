@@ -16,13 +16,17 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuTrigger, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Users, Building2, UserCheck, Activity, Search, Plus, Loader2, ArrowUpDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronDown, Columns3 } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { getRoleLabel } from "@/lib/utils";
+
+interface Role {
+  id: number;
+  name: string;
+}
 
 interface UserFormData {
   name: string;
   email: string;
   password: string;
-  role: "admin" | "user";
+  role: number;
   status: 0 | 1;
   hospitalId: number;
 }
@@ -37,7 +41,7 @@ export default function DashboardPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [roleFilter, setRoleFilter] = useState<"all" | "admin" | "user">("all");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
   const [sortField, setSortField] = useState<SortField>("createdAt");
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
   const [currentPage, setCurrentPage] = useState(1);
@@ -47,6 +51,7 @@ export default function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [hospitalCount, setHospitalCount] = useState(0);
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
+  const [roles, setRoles] = useState<{id: number, name: string}[]>([]);
   const [columnVisibility, setColumnVisibility] = useState({
     email: true,
     role: true,
@@ -93,7 +98,7 @@ export default function DashboardPage() {
     name: "",
     email: "",
     password: "",
-    role: "user",
+    role: 2, // Default to user role
     status: 1,
     hospitalId: 1,
   });
@@ -105,8 +110,13 @@ export default function DashboardPage() {
       return;
     }
 
-    fetchUsers();
-    fetchHospitals();
+    const fetchData = async () => {
+      const rolesList = await fetchRoles();
+      // pass rolesList to ensure fetchUsers uses the fresh data
+      await Promise.all([fetchUsers(rolesList), fetchHospitals()]);
+    };
+
+    fetchData();
   }, [isAuthenticated, router, currentUser]);
 
   const normalizeStatus = (value: unknown): 0 | 1 => {
@@ -114,7 +124,7 @@ export default function DashboardPage() {
     return 0;
   };
 
-  const fetchUsers = async () => {
+  const fetchUsers = async (rolesList: Role[] = roles) => {
     try {
       setIsLoading(true);
       setError(null);
@@ -132,27 +142,41 @@ export default function DashboardPage() {
       });
 
       const mappedUsers: User[] = Array.isArray(response)
-          ? response.map((apiUser: any) => ({
-          id: apiUser.userId || apiUser.id,
-          email: apiUser.email,
-          name: apiUser.userName || apiUser.name,
-          role: getRoleLabel(apiUser),
-          createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
-          activated: normalizeStatus(apiUser.activated),
-          userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
-          hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,
-        }))
-        : response.users
-          ? response.users.map((apiUser: any) => ({
+        ? response.map((apiUser: any) => {
+          const roleObj = rolesList.find(r => Number(r.id) === Number(apiUser.role_id));
+          if (!roleObj) {
+            console.warn(`Role not found for user ${apiUser.userName} with role_id:`, apiUser.role_id, "Available roles:", rolesList);
+          }
+          return {
             id: apiUser.userId || apiUser.id,
             email: apiUser.email,
             name: apiUser.userName || apiUser.name,
-            role: getRoleLabel(apiUser),
+            role: roleObj ? roleObj.name : "User",
+            role_id: apiUser.role_id,
             createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
             activated: normalizeStatus(apiUser.activated),
             userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
             hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,
-          }))
+          };
+        })
+        : response.users
+          ? response.users.map((apiUser: any) => {
+            const roleObj = rolesList.find(r => Number(r.id) === Number(apiUser.role_id));
+            if (!roleObj) {
+              console.warn(`Role not found for user ${apiUser.userName} with role_id:`, apiUser.role_id, "Available roles:", rolesList);
+            }
+            return {
+              id: apiUser.userId || apiUser.id,
+              email: apiUser.email,
+              name: apiUser.userName || apiUser.name,
+              role: roleObj ? roleObj.name : "User",
+              role_id: apiUser.role_id,
+              createdAt: apiUser.createdAt || apiUser.created_at || new Date().toISOString(),
+              activated: normalizeStatus(apiUser.activated),
+              userEnable: normalizeStatus(apiUser.user_enable ?? apiUser.userEnable),
+              hospital_id: apiUser.hospital_id ?? apiUser.hospitalId,
+            };
+          })
           : [];
       setUsers(mappedUsers.filter((user) => user.activated === 1));
     } catch (err) {
@@ -184,12 +208,41 @@ export default function DashboardPage() {
     }
   };
 
+  // returns list of active roles (isactive===1) for the given issuer
+  const fetchRoles = async (): Promise<Role[]> => {
+    try {
+      const issuedBy = currentUser?.id;
+      if (!issuedBy) return [];
+
+      const response = await apiRequest<any>(`/role/getAll/${issuedBy}`, {
+        method: "GET",
+      });
+
+      const data: any = response;
+      const rolesArray: any[] = Array.isArray(data) ? data : (data as any).roles || (data as any).data || [];
+      const mappedRoles: Role[] = rolesArray
+        .filter((r: any) => r.isactive === 1 || r.isActive === 1)
+        .map((r: any) => ({
+          id: r.roleId ?? r.id ?? r.role_id,
+          name: r.roleName ?? r.name ?? r.description
+        }));
+
+      console.log("Fetched roles:", mappedRoles);
+      setRoles(mappedRoles);
+      return mappedRoles;
+    } catch (err) {
+      console.error("Failed to fetch roles:", err);
+      return [];
+    }
+  };
+
   const filteredAndSortedUsers = useMemo(() => {
     let filtered = users.filter((user) => {
       const matchesSearch =
         user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         user.email.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesRole = roleFilter === "all" || user.role === roleFilter;
+      const matchesRole =
+        roleFilter === "all" || user.role === roleFilter;
       return matchesSearch && matchesRole;
     });
 
@@ -218,8 +271,8 @@ export default function DashboardPage() {
 
   const stats = useMemo(() => {
     const totalUsers = users.length;
-    const adminCount = users.filter((u) => u.role === "admin").length;
-    const userCount = users.filter((u) => u.role === "user").length;
+    const adminCount = users.filter((u) => u.role && u.role.toLowerCase() === "admin").length;
+    const userCount = users.filter((u) => u.role && u.role.toLowerCase() === "user").length;
     const recentUsers = users.filter((u) => {
       const daysSinceCreation = (Date.now() - new Date(u.createdAt).getTime()) / (1000 * 60 * 60 * 24);
       return daysSinceCreation <= 30;
@@ -235,7 +288,8 @@ export default function DashboardPage() {
   const openAddModal = () => {
     setEditingUser(null);
     const defaultHospitalId = hospitals[0]?.hospitalId ?? 1;
-    setFormData({ name: "", email: "", password: "", role: "user", status: 1, hospitalId: defaultHospitalId });
+    const defaultRoleId = roles[0]?.id ?? 2;
+    setFormData({ name: "", email: "", password: "", role: defaultRoleId, status: 1, hospitalId: defaultHospitalId });
     setIsModalOpen(true);
   };
 
@@ -246,7 +300,7 @@ export default function DashboardPage() {
       name: user.name,
       email: user.email,
       password: "",
-      role: user.role,
+      role: user.role_id,
       hospitalId: user.hospital_id ?? fallbackHospitalId,
       status: normalizeStatus(user.userEnable),
 
@@ -258,7 +312,8 @@ export default function DashboardPage() {
     setIsModalOpen(false);
     setEditingUser(null);
     const defaultHospitalId = hospitals[0]?.hospitalId ?? 1;
-    setFormData({ name: "", email: "", password: "", role: "user", status: 1, hospitalId: defaultHospitalId });
+    const defaultRoleId = roles[0]?.id ?? 2;
+    setFormData({ name: "", email: "", password: "", role: defaultRoleId, status: 1, hospitalId: defaultHospitalId });
   };
 
   const handleSort = (field: SortField) => {
@@ -310,7 +365,7 @@ export default function DashboardPage() {
           userId: editingUser.id,
           userName: formData.name,
           email: formData.email,
-          roleId: formData.role === "admin" ? 1 : 2,
+          roleId: formData.role,
           hospitalId: formData.hospitalId,
           userEnable: normalizeStatus(formData.status),
         };
@@ -335,7 +390,7 @@ export default function DashboardPage() {
         userName: formData.name,
         password: formData.password,
         email: formData.email,
-        roleId: formData.role === "admin" ? 1 : 2,
+        roleId: formData.role,
         hospitalId: formData.hospitalId,
         createdBy: currentUser?.name || "admin",
         userEnable: 1,
@@ -348,7 +403,7 @@ export default function DashboardPage() {
 
       await fetchUsers();
       const defaultHospitalId = hospitals[0]?.hospitalId ?? 1;
-      setFormData({ name: "", email: "", password: "", role: "user", status: 1, hospitalId: defaultHospitalId });
+      setFormData({ name: "", email: "", password: "", role: 2, status: 1, hospitalId: defaultHospitalId });
       closeModal();
     } catch (err) {
       alert("Failed to add user. Please try again.");
@@ -479,16 +534,19 @@ export default function DashboardPage() {
                 />
               </div>
               <div className="flex gap-2">
-                <Select value={roleFilter} onValueChange={(value) => setRoleFilter(value as "all" | "admin" | "user")}>
-                  <SelectTrigger className="sm:w-[180px]">
-                    <SelectValue placeholder="Filter by role" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Roles</SelectItem>
-                    <SelectItem value="admin">Admin Only</SelectItem>
-                    <SelectItem value="user">Users Only</SelectItem>
-                  </SelectContent>
-                </Select>
+                        <Select value={roleFilter} onValueChange={(value) => setRoleFilter(value)}>
+                <SelectTrigger className="sm:w-[180px]">
+                  <SelectValue placeholder="Filter by role" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Roles</SelectItem>
+                  {roles.map((r) => (
+                    <SelectItem key={r.id} value={r.name}>
+                      {r.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="outline" size="sm">
@@ -634,12 +692,12 @@ export default function DashboardPage() {
                           <TableCell>
                             <Badge
                               className={
-                                user.role === "admin"
+                                user.role.toLowerCase().includes("admin")
                                   ? "bg-purple-100 text-purple-700 hover:bg-purple-200"
                                   : "bg-blue-100 text-blue-700 hover:bg-blue-200"
                               }
                             >
-                              {user.role === "admin" ? "Admin" : "User"}
+                              {user.role}
                             </Badge>
                           </TableCell>
                         )}
@@ -830,11 +888,18 @@ export default function DashboardPage() {
                 <select
                   id="role"
                   value={formData.role}
-                  onChange={(e) => setFormData({ ...formData, role: e.target.value as "admin" | "user" })}
+                  onChange={(e) => setFormData({ ...formData, role: parseInt(e.target.value) })}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-700 dark:text-white transition-all"
                 >
-                  <option value="user">User</option>
-                  <option value="admin">Admin</option>
+                  {roles.length === 0 ? (
+                    <option value={formData.role}>Loading roles...</option>
+                  ) : (
+                    roles.map((role) => (
+                      <option key={role.id} value={role.id}>
+                        {role.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               {editingUser && (

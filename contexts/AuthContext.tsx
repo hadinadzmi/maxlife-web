@@ -2,10 +2,34 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { User, AuthContextType } from "@/types/user";
-import { API_BASE_URL } from "@/lib/api";
-import { getRoleLabel } from "@/lib/utils";
+import { API_BASE_URL, getAuthHeaders } from "@/lib/api";
+
+interface Role {
+  id: number;
+  name: string;
+}
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+const fetchRoles = async (userId: string): Promise<Role[]> => {
+  try {
+    const response = await fetch(`${API_BASE_URL}/role/getAll/${userId}`, {
+      headers: getAuthHeaders(),
+    });
+    if (!response.ok) return [];
+    const data = await response.json();
+    const roles = Array.isArray(data) ? data : data.roles || data.data || [];
+    return roles
+      .filter((r: any) => r.isactive === 1 || r.isActive === 1)
+      .map((r: any) => ({
+        id: r.roleId ?? r.id ?? r.role_id,
+        name: r.roleName ?? r.name ?? r.description
+      }));
+  } catch (error) {
+    console.error('Failed to fetch roles:', error);
+    return [];
+  }
+};
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -33,8 +57,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (response.ok) {
         // Token is valid
-        setUser(userData);
+        localStorage.setItem("maxlife_token", token);
+        const roles = await fetchRoles(userData.id);
+        const roleObj = roles.find(r => Number(r.id) === Number(userData.role_id));
+        const updatedUser = { ...userData, role: roleObj ? roleObj.name.toLowerCase() : userData.role };
+        setUser(updatedUser);
         setIsAuthenticated(true);
+        localStorage.setItem("maxlife_user", JSON.stringify(updatedUser));
       } else {
         // Token is invalid or expired
         localStorage.removeItem("maxlife_user");
@@ -74,18 +103,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         id: data.user.userId,
         email: data.user.email,
         name: data.user.userName,
-        role: getRoleLabel(data.user),
+        role: "", // will be set once roles are fetched based on description
+        role_id: data.user.role_id,
         createdAt: new Date().toISOString(),
         hospital_id: Number.isFinite(Number(data.user.hospital_id ?? data.user.hospitalId ?? data.user.hospitalID))
           ? Number(data.user.hospital_id ?? data.user.hospitalId ?? data.user.hospitalID)
           : undefined,
       };
 
+      // Set token first for fetchRoles
+      localStorage.setItem("maxlife_token", data.token);
+
+      // Fetch roles to get the correct role name
+      const roles = await fetchRoles(loggedInUser.id);
+      const roleObj = roles.find(r => Number(r.id) === Number(data.user.role_id));
+      if (roleObj) {
+        loggedInUser.role = roleObj.name.toLowerCase();
+      }
+
       setUser(loggedInUser);
       setIsAuthenticated(true);
 
       localStorage.setItem("maxlife_user", JSON.stringify(loggedInUser));
-      localStorage.setItem("maxlife_token", data.token);
 
       return true;
     } catch (error) {
