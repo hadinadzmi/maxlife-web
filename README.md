@@ -58,6 +58,42 @@ npm run dev
 
 3. Open [http://localhost:3000](http://localhost:3000) in your browser
 
+### MQTT Live Updates (Template / Placeholder)
+
+The dashboard now includes an MQTT template for live vehicle updates and traffic controller state updates.
+
+1. Copy `.env.example` to `.env.local`
+2. Replace these placeholder values with your real broker/topic:
+	 - `NEXT_PUBLIC_MQTT_BROKER_URL` (default: `ws://192.168.1.137:8083/mqtt`)
+	 - `NEXT_PUBLIC_MQTT_TOPIC_PREFIX` (default: `maxlife/v1`)
+3. Restart the dev server after changing env vars.
+
+For polyline publishing endpoint, you can configure a separate API host:
+- `NEXT_PUBLIC_POLYLINE_API_BASE_URL` (default: `http://192.168.1.137:19082/api/v1`)
+
+Expected MQTT payload (JSON):
+
+```json
+{
+	"user_id": "U123",
+	"session_id": "SESS_99",
+	"event": "ARRIVING",
+	"timestamp": "1740050000",
+	"location": { "lat": 3.139, "lng": 101.686 },
+	"navigation": {
+		"origin": { "lat": 3.10, "lng": 101.60 },
+		"target": { "lat": 3.20, "lng": 101.70 },
+		"distance": "4.2km",
+		"eta": "8 mins"
+	},
+	"controller_id": "TL_05"
+}
+```
+
+Notes:
+- If broker/topic are still placeholders, MQTT is safely disabled.
+- When connected, incoming messages update live controller status, ETA/distance display, and live vehicle position on the map.
+
 ### Login Credentials
 
 The application connects to the MaxLife REST API for authentication:

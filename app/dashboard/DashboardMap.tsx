@@ -31,6 +31,12 @@ interface ControllerMarker {
   lng?: number;
 }
 
+interface LiveVehicleLocation {
+  lat: number;
+  lng: number;
+  bearing?: number;
+}
+
 // Light theme map styles
 const lightMapStyles = [
   { elementType: "geometry", stylers: [{ color: "#f5f5f5" }] },
@@ -88,12 +94,38 @@ interface CustomMarker {
   pulseElement?: HTMLElement;
 }
 
+// rotate angle (degrees) must be relative to north and within 0‑360
+function shortestAngleDiff(from: number, to: number) {
+  // normalize between -180..180
+  let diff = ((to - from + 540) % 360) - 180;
+  return diff;
+}
+
+function easeOutQuad(t: number) {
+  return t * (2 - t);
+}
+
+const hospitalSvg = `
+  <svg width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="5" y="10" width="30" height="25" rx="2" fill="#ffffff" stroke="#16a34a" stroke-width="2"/>
+    <rect x="12" y="5" width="16" height="5" rx="1" fill="#16a34a" />
+    <rect x="17" y="28" width="6" height="7" fill="#334155" />
+    <rect x="9" y="15" width="4" height="4" rx="0.5" fill="#94a3b8" />
+    <rect x="27" y="15" width="4" height="4" rx="0.5" fill="#94a3b8" />
+    <rect x="9" y="22" width="4" height="4" rx="0.5" fill="#94a3b8" />
+    <rect x="27" y="22" width="4" height="4" rx="0.5" fill="#94a3b8" />
+    <rect x="16" y="15" width="8" height="10" rx="1" fill="#16a34a" />
+    <path d="M18 18 v4 M22 18 v4 M18 20 h4" stroke="white" stroke-width="1.5" fill="none" />
+  </svg>
+`;
+
 export function DashboardMap({
   onShowPastReports,
   hospitals = [],
   originMarkers = [],
   routes = [],
   controllers = [],
+  liveVehicleLocation,
   routeInfo,
 }: {
   onShowPastReports?: () => void;
@@ -101,6 +133,7 @@ export function DashboardMap({
   originMarkers?: OriginMarker[];
   routes?: RoutePath[];
   controllers?: ControllerMarker[];
+  liveVehicleLocation?: LiveVehicleLocation;
   routeInfo?: RouteInfo;
 }) {
   const mapRef = useRef<HTMLDivElement>(null);
@@ -110,6 +143,44 @@ export function DashboardMap({
   const originMarkersRef = useRef<google.maps.Marker[]>([]);
   const routePolylinesRef = useRef<google.maps.Polyline[]>([]);
   const controllerMarkersRef = useRef<google.maps.Marker[]>([]);
+  const liveVehicleMarkerRef = useRef<google.maps.Marker | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+  const animationStateRef = useRef<{
+    startLat: number;
+    startLng: number;
+    startBearing: number;
+    targetLat: number;
+    targetLng: number;
+    targetBearing: number;
+    startTime: number;
+    duration: number;
+    currentBearing?: number;
+  } | null>(null);
+
+  const createAmbulanceIcon = (bearing: number) => {
+    const svg = `
+      <svg width="40" height="80" viewBox="0 0 40 80" xmlns="http://www.w3.org/2000/svg">
+        <g transform="rotate(${bearing} 20 40)">
+          <rect x="4" y="6" width="32" height="70" rx="6" fill="rgba(0,0,0,0.2)" />
+          <rect x="5" y="5" width="30" height="65" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+          <path d="M8 20 L32 20 L30 12 L10 12 Z" fill="#334155" />
+          <rect x="8" y="22" width="11" height="4" fill="#ef4444" />
+          <rect x="21" y="22" width="11" height="4" fill="#2563eb" />
+          <g transform="translate(15, 35) scale(0.5)">
+             <rect x="8" y="0" width="4" height="20" fill="#ef4444" />
+             <rect x="0" y="8" width="20" height="4" fill="#ef4444" />
+          </g>
+        </g>
+      </svg>
+    `;
+    return {
+      url: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`,
+      // Increased from (30, 60) to (90, 90) for high visibility
+      scaledSize: new google.maps.Size(90, 90),
+      // Anchor must be half of scaledSize to keep it centered on the road
+      anchor: new google.maps.Point(45, 45),
+    };
+  };
 
   const checkpointIcon = {
     url: `data:image/svg+xml;utf8,${encodeURIComponent(
@@ -171,7 +242,7 @@ export function DashboardMap({
 
       // Create pulsing effect overlay
       const overlay = new google.maps.OverlayView();
-      overlay.onAdd = function() {
+      overlay.onAdd = function () {
         const div = document.createElement('div');
         div.style.position = 'absolute';
         div.style.width = '40px';
@@ -201,11 +272,11 @@ export function DashboardMap({
           </style>
           <div class="hospital-pulse"></div>
         `;
-        
+
         const panes = this.getPanes();
         panes!.overlayLayer.appendChild(div);
-        
-        overlay.draw = function() {
+
+        overlay.draw = function () {
           const projection = this.getProjection();
           const position = projection.fromLatLngToDivPixel(new google.maps.LatLng(lat, lng));
           if (position) {
@@ -222,12 +293,9 @@ export function DashboardMap({
         map: mapInstanceRef.current,
         title: hospital.hospitalName,
         icon: {
-          path: google.maps.SymbolPath.CIRCLE,
-          scale: 8,
-          fillColor: "#16a34a",
-          fillOpacity: 1,
-          strokeColor: "#ffffff",
-          strokeWeight: 2,
+          url: `data:image/svg+xml;utf8,${encodeURIComponent(hospitalSvg)}`,
+          scaledSize: new google.maps.Size(32, 32),
+          anchor: new google.maps.Point(16, 32), // Anchored at bottom center
         },
         zIndex: 1000,
       });
@@ -255,6 +323,7 @@ export function DashboardMap({
     originMarkers.forEach((origin) => {
       if (!Number.isFinite(origin.lat) || !Number.isFinite(origin.lng)) return;
 
+      // Use Blue for Target, Pink/Magenta for Origin
       const fillColor = origin.kind === "target" ? "#2563eb" : "#db2777";
       const titleFallback = origin.kind === "target" ? "Target Location" : "Origin Location";
 
@@ -264,18 +333,18 @@ export function DashboardMap({
         title: origin.label || titleFallback,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          scale: 7,
+          scale: 8, // Slightly larger for visibility
           fillColor,
           fillOpacity: 1,
           strokeColor: "#ffffff",
           strokeWeight: 2,
         },
-        zIndex: 900,
+        zIndex: 950, // Higher than polylines
       });
 
       if (origin.label) {
         const infoWindow = new google.maps.InfoWindow({
-          content: `<div class=\"p-2\"><strong>${origin.label}</strong></div>`,
+          content: `<div class="p-2"><strong>${origin.label}</strong></div>`,
         });
         marker.addListener("click", () => {
           infoWindow.open(mapInstanceRef.current, marker);
@@ -326,6 +395,27 @@ export function DashboardMap({
     });
   }, [routes, isMapLoaded]);
 
+  useEffect(() => {
+    if (!mapInstanceRef.current || !window.google || !isMapLoaded) return;
+
+    const bounds = new google.maps.LatLngBounds();
+
+    routes.forEach((route) => {
+      if (Number.isFinite(route.origin.lat) && Number.isFinite(route.origin.lng)) {
+        bounds.extend(route.origin);
+      }
+      if (Number.isFinite(route.target.lat) && Number.isFinite(route.target.lng)) {
+        bounds.extend(route.target);
+      }
+    });
+
+    if (bounds.isEmpty()) {
+      return;
+    }
+
+    mapInstanceRef.current.fitBounds(bounds, 80);
+  }, [routes, isMapLoaded]);
+
   // Add controller markers (traffic light)
   useEffect(() => {
     if (!mapInstanceRef.current || !window.google || !isMapLoaded) return;
@@ -349,6 +439,85 @@ export function DashboardMap({
     });
   }, [controllers, isMapLoaded]);
 
+  // Animate the live vehicle marker (Ambulance Icon)
+  useEffect(() => {
+    if (!mapInstanceRef.current || !window.google || !isMapLoaded) return;
+    if (!liveVehicleLocation) return;
+
+    const lat = Number(liveVehicleLocation.lat);
+    const lng = Number(liveVehicleLocation.lng);
+    const bearing = Number(liveVehicleLocation.bearing) || 0;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    if (!liveVehicleMarkerRef.current) {
+      liveVehicleMarkerRef.current = new google.maps.Marker({
+        position: { lat, lng },
+        map: mapInstanceRef.current,
+        icon: createAmbulanceIcon(bearing),
+        zIndex: 1000,
+      });
+      animationStateRef.current = {
+        startLat: lat,
+        startLng: lng,
+        startBearing: bearing,
+        targetLat: lat,
+        targetLng: lng,
+        targetBearing: bearing,
+        startTime: performance.now(),
+        duration: 0,
+        currentBearing: bearing,
+      };
+      return;
+    }
+
+    const pos = liveVehicleMarkerRef.current.getPosition();
+    const currentLat = pos?.lat() ?? lat;
+    const currentLng = pos?.lng() ?? lng;
+    const currentBearing = animationStateRef.current?.currentBearing ?? 0;
+
+    animationStateRef.current = {
+      startLat: currentLat,
+      startLng: currentLng,
+      startBearing: currentBearing,
+      targetLat: lat,
+      targetLng: lng,
+      targetBearing: bearing,
+      startTime: performance.now(),
+      duration: 500,
+      currentBearing,
+    };
+
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+    }
+
+    const step = (timestamp: number) => {
+      const state = animationStateRef.current;
+      const marker = liveVehicleMarkerRef.current;
+      if (!state || !marker) return;
+
+      const elapsed = timestamp - state.startTime;
+      const t = Math.min(elapsed / state.duration, 1);
+      const easeT = easeOutQuad(t);
+
+      const newLat = state.startLat + (state.targetLat - state.startLat) * easeT;
+      const newLng = state.startLng + (state.targetLng - state.startLng) * easeT;
+      marker.setPosition({ lat: newLat, lng: newLng });
+
+      const diff = shortestAngleDiff(state.startBearing, state.targetBearing);
+      const interpolated = state.startBearing + diff * easeT;
+      const normalized = ((interpolated % 360) + 360) % 360;
+      state.currentBearing = normalized;
+      marker.setIcon(createAmbulanceIcon(normalized));
+
+      if (t < 1) {
+        animationFrameRef.current = requestAnimationFrame(step);
+      }
+    };
+
+    animationFrameRef.current = requestAnimationFrame(step);
+  }, [liveVehicleLocation, isMapLoaded]);
+
   return (
     <div className="w-full h-full relative bg-slate-100">
       <div ref={mapRef} className="w-full h-full" />
@@ -365,22 +534,80 @@ export function DashboardMap({
       {/* Map Legend */}
       <div className="absolute top-4 left-4 bg-white border border-slate-300 rounded-xl p-4 shadow-xl z-10">
         <div className="text-sm font-semibold text-slate-900 mb-3">Map Legend</div>
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-blue-600 rounded-full"></div>
-            <span className="text-xs text-slate-700">Active Ambulance</span>
+        <div className="space-y-3">
+          {/* Realistic Ambulance Legend Item */}
+          <div className="flex items-center gap-3">
+            <div className="w-5 flex justify-center">
+              <svg width="16" height="32" viewBox="0 0 40 80" xmlns="http://www.w3.org/2000/svg">
+                <rect x="4" y="6" width="32" height="70" rx="6" fill="rgba(0,0,0,0.2)" />
+                <rect x="5" y="5" width="30" height="65" rx="4" fill="#ffffff" stroke="#cbd5e1" strokeWidth="1" />
+                <path d="M8 20 L32 20 L30 12 L10 12 Z" fill="#334155" />
+                <rect x="8" y="50" width="10" height="12" rx="1" fill="#94a3b8" />
+                <rect x="22" y="50" width="10" height="12" rx="1" fill="#94a3b8" />
+                <rect x="8" y="22" width="11" height="4" fill="#ef4444" />
+                <rect x="21" y="22" width="11" height="4" fill="#2563eb" />
+                <g transform="translate(15, 35) scale(0.5)">
+                  <rect x="8" y="0" width="4" height="20" fill="#ef4444" />
+                  <rect x="0" y="8" width="20" height="4" fill="#ef4444" />
+                </g>
+              </svg>
+            </div>
+            <span className="text-xs text-slate-700 font-medium">Active Ambulance</span>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-slate-400 rounded-full"></div>
-            <span className="text-xs text-slate-700">Inactive Ambulance</span>
+          {/* Inactive Ambulance Legend Item */}
+          <div className="flex items-center gap-3">
+            <div className="w-5 flex justify-center">
+              <svg width="16" height="32" viewBox="0 0 40 80" xmlns="http://www.w3.org/2000/svg">
+                <rect x="4" y="6" width="32" height="70" rx="6" fill="rgba(0,0,0,0.1)" />
+                <rect x="5" y="5" width="30" height="65" rx="4" fill="#e2e8f0" stroke="#cbd5e1" strokeWidth="1" />
+                <path d="M8 20 L32 20 L30 12 L10 12 Z" fill="#94a3b8" />
+                <rect x="8" y="22" width="11" height="4" fill="#64748b" />
+                <rect x="21" y="22" width="11" height="4" fill="#64748b" />
+                <g transform="translate(15, 35) scale(0.5)">
+                  <rect x="8" y="0" width="4" height="20" fill="#94a3b8" />
+                  <rect x="0" y="8" width="20" height="4" fill="#94a3b8" />
+                </g>
+              </svg>
+            </div>
+            <span className="text-xs text-slate-500 italic">Inactive Ambulance</span>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-green-600 rounded-full"></div>
-            <span className="text-xs text-slate-700">Hospital</span>
+          {/* Hospital Legend Item */}
+          <div className="flex items-center gap-3">
+            <div className="w-5 flex justify-center">
+              {/* Scaled version of your custom hospitalSvg */}
+              <svg width="22" height="22" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+                {/* Main Building Body */}
+                <rect x="5" y="10" width="30" height="25" rx="2" fill="#ffffff" stroke="#16a34a" strokeWidth="2" />
+                {/* Top Roof Tier */}
+                <rect x="12" y="5" width="16" height="5" rx="1" fill="#16a34a" />
+                {/* Entrance Door */}
+                <rect x="17" y="28" width="6" height="7" fill="#334155" />
+                {/* Windows */}
+                <rect x="9" y="15" width="4" height="4" rx="0.5" fill="#94a3b8" />
+                <rect x="27" y="15" width="4" height="4" rx="0.5" fill="#94a3b8" />
+                <rect x="9" y="22" width="4" height="4" rx="0.5" fill="#94a3b8" />
+                <rect x="27" y="22" width="4" height="4" rx="0.5" fill="#94a3b8" />
+                {/* Medical Sign (Green Box + White H) */}
+                <rect x="16" y="15" width="8" height="10" rx="1" fill="#16a34a" />
+                <path d="M18 18 v4 M22 18 v4 M18 20 h4" stroke="white" strokeWidth="1.5" fill="none" />
+              </svg>
+            </div>
+            <span className="text-xs text-slate-700">Medical Center / Hospital</span>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-pink-500 rounded-full"></div>
-            <span className="text-xs text-slate-700">Origin</span>
+          {/* Origin Legend Item */}
+          <div className="flex items-center gap-3">
+            <div className="w-5 flex justify-center">
+              <div className="w-3.5 h-3.5 bg-pink-500 rounded-full border-2 border-white shadow-sm"></div>
+            </div>
+            <span className="text-xs text-slate-700">Origin / Incident</span>
+          </div>
+
+          {/* Target Legend Item */}
+          <div className="flex items-center gap-3">
+            <div className="w-5 flex justify-center">
+              <div className="w-3.5 h-3.5 bg-blue-600 rounded-full border-2 border-white shadow-sm"></div>
+            </div>
+            <span className="text-xs text-slate-700">Target / Destination</span>
           </div>
           {/* <div className="flex items-center gap-2">
             <div className="w-3 h-3 bg-blue-600 rounded-full"></div>
@@ -391,7 +618,14 @@ export function DashboardMap({
             <span className="text-xs text-slate-700">Controller</span>
           </div> */}
           <div className="flex items-center gap-2">
-            <div className="w-3 h-5 rounded-sm bg-slate-900 border border-slate-200"></div>
+            <div className="w-[15px] h-[34px] flex items-center justify-center">
+              <svg xmlns="http://www.w3.org/2000/svg" width="22" height="34" viewBox="0 0 22 34">
+                <rect x="1" y="1" width="20" height="32" rx="4" fill="#0f172a" stroke="#e2e8f0" strokeWidth="1.5" />
+                <circle cx="11" cy="9" r="4" fill="#ef4444" />
+                <circle cx="11" cy="17" r="4" fill="#f59e0b" />
+                <circle cx="11" cy="25" r="4" fill="#22c55e" />
+              </svg>
+            </div>
             <span className="text-xs text-slate-700">Controller</span>
           </div>
           <div className="flex items-center gap-2">
@@ -435,7 +669,7 @@ export function DashboardMap({
       </div>
 
       {/* Show Past Reports Button */}
-      <button 
+      <button
         onClick={onShowPastReports}
         className="absolute bottom-4 right-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold px-6 py-3 rounded-lg shadow-xl z-10 transition-colors">
         Show Past Reports

@@ -1,4 +1,6 @@
 export const API_BASE_URL = "http://192.168.1.137:8080/maxlife-rest/api/v1";
+export const POLYLINE_API_BASE_URL =
+  process.env.NEXT_PUBLIC_POLYLINE_API_BASE_URL ?? "http://192.168.1.137:19082/api/v1";
 
 export function getAuthToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -13,11 +15,22 @@ export function getAuthHeaders(): HeadersInit {
   };
 }
 
-export async function apiRequest<T>(
+function normalizeEndpoint(endpoint: string): string {
+  if (!endpoint) return "";
+  return endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+}
+
+function joinBaseUrlAndEndpoint(baseUrl: string, endpoint: string): string {
+  const normalizedBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  return `${normalizedBase}${normalizeEndpoint(endpoint)}`;
+}
+
+export async function apiRequestWithBase<T>(
+  baseUrl: string,
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const url = `${API_BASE_URL}${endpoint}`;
+  const url = joinBaseUrlAndEndpoint(baseUrl, endpoint);
   const headers = getAuthHeaders();
 
   try {
@@ -59,5 +72,12 @@ export async function apiRequest<T>(
   } catch (error) {
     throw error;
   }
+}
+
+export async function apiRequest<T>(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<T> {
+  return apiRequestWithBase<T>(API_BASE_URL, endpoint, options);
 }
 

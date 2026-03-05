@@ -1,15 +1,19 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, apiRequestWithBase, POLYLINE_API_BASE_URL } from "@/lib/api";
 import { AppHeader } from "@/components/AppHeader";
 import { SearchFilters } from "./SearchFilters";
 import { LiveRoute } from "../../components/LiveRoute";
 import { DashboardMap } from "./DashboardMap";
 import { PastReports } from "./PastReports";
 import { Hospital } from "@/types/hospital";
+import { useLiveVehicleUpdates } from "@/lib/mqtt/useLiveVehicleUpdates";
+import { MqttEvent } from "@/types/mqtt";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 
 // Extend AmbulanceData to match LiveRoute expectations if needed
 type LiveRouteStatus = "en-route" | "at-scene" | "offline" | "standby";
@@ -88,6 +92,86 @@ interface LiveController {
 // Type for LiveRoute
 type LiveRouteAmbulance = Omit<AmbulanceData, 'status'> & { status: LiveRouteStatus };
 
+interface LiveVehicleLocation {
+  lat: number;
+  lng: number;
+  bearing?: number; // degrees from north
+}
+
+interface LiveNavigationInfo {
+  originLabel?: string;
+  targetLabel?: string;
+}
+
+interface PolylineCoordinate {
+  latitude: number;
+  longitude: number;
+}
+
+function coordinateLabel(point?: { lat: number; lng: number }): string | undefined {
+  if (!point) return undefined;
+  if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return undefined;
+  return `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
+}
+
+function decodePolylineToCoordinates(encodedPolyline?: string): PolylineCoordinate[] {
+  if (!encodedPolyline) return [];
+
+  const coordinates: PolylineCoordinate[] = [];
+  let index = 0;
+  let latitude = 0;
+  let longitude = 0;
+
+  while (index < encodedPolyline.length) {
+    let result = 0;
+    let shift = 0;
+    let byte: number;
+
+    do {
+      byte = encodedPolyline.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < encodedPolyline.length + 1);
+
+    const deltaLatitude = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    latitude += deltaLatitude;
+
+    result = 0;
+    shift = 0;
+
+    do {
+      byte = encodedPolyline.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < encodedPolyline.length + 1);
+
+    const deltaLongitude = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    longitude += deltaLongitude;
+
+    coordinates.push({
+      latitude: latitude / 1e5,
+      longitude: longitude / 1e5,
+    });
+  }
+
+  return coordinates.filter(
+    (coordinate) => Number.isFinite(coordinate.latitude) && Number.isFinite(coordinate.longitude)
+  );
+}
+
+function mapMqttEventToControllerStatus(event: MqttEvent): LiveController["status"] {
+  switch (event) {
+    case "PASS":
+    case "COMPLETED":
+      return "green";
+    case "ARRIVING":
+    case "MOVING":
+      return "pending";
+    default:
+      return "inactive";
+  }
+}
+
 // Map backend status to LiveRouteStatus
 function mapToLiveRouteAmbulance(amb?: AmbulanceData): LiveRouteAmbulance | undefined {
   if (!amb) return undefined;
@@ -124,11 +208,28 @@ export default function UserDashboardPage() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [pastReports, setPastReports] = useState<PastReportItem[]>([]);
   const [controllers, setControllers] = useState<LiveController[]>([]);
+  const [liveVehicleLocation, setLiveVehicleLocation] = useState<LiveVehicleLocation | undefined>(undefined);
+  const [liveNavigation, setLiveNavigation] = useState<LiveNavigationInfo | null>(null);
+  const [showError, setShowError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const lastPublishedPolylineRef = useRef<string | null>(null);
+
+  // Handle errors with user-friendly message
+  const handleError = (error: unknown) => {
+    console.error("Dashboard error:", error);
+    setErrorMessage("Something went wrong. Please contact the admin for assistance.");
+    setShowError(true);
+  };
 
   const assignedHospitalId = useMemo(() => {
     const normalizedHospitalId = Number(currentUser?.hospital_id);
     return Number.isFinite(normalizedHospitalId) ? normalizedHospitalId : undefined;
   }, [currentUser?.hospital_id]);
+
+  const { latestMessage, error: mqttError, isConfigured: isMqttConfigured } = useLiveVehicleUpdates({
+    hospitalId: assignedHospitalId,
+    vehicleId: selectedVehicle || undefined,
+  });
 
   // Fetch active vehicles for the logged-in user's hospitals
   useEffect(() => {
@@ -189,7 +290,7 @@ export default function UserDashboardPage() {
           setSelectedVehicle("");
         }
       } catch (err) {
-        console.error("Failed to fetch ambulances:", err);
+        handleError(err);
         setAmbulances([]);
         setSelectedVehicle("");
       }
@@ -213,7 +314,7 @@ export default function UserDashboardPage() {
           : activeHospitals.filter((h) => Number(h.hospitalId) === assignedHospitalId);
         setHospitals(filteredHospitals);
       } catch (err) {
-        console.error("Failed to fetch hospitals:", err);
+        handleError(err);
         setHospitals([]);
       }
     };
@@ -414,7 +515,7 @@ export default function UserDashboardPage() {
         setPastReports(reports);
 
       } catch (err) {
-        console.error("Failed to fetch emergency sessions:", err);
+        handleError(err);
         setOriginMarkers([]);
         setRoutes([]);
         setSessionVehicleIds(new Set());
@@ -472,6 +573,80 @@ export default function UserDashboardPage() {
   }, [ignoreVehicleFilter, sessions, selectedVehicleId]);
 
   useEffect(() => {
+    setLiveVehicleLocation(undefined);
+    setLiveNavigation(null);
+  }, [selectedSession?.sessionId]);
+
+  useEffect(() => {
+    if (!isMqttConfigured) {
+      console.info("MQTT is not configured yet. Select a vehicle and set NEXT_PUBLIC_MQTT_BROKER_URL / NEXT_PUBLIC_MQTT_TOPIC_PREFIX to enable live updates.");
+    }
+  }, [isMqttConfigured]);
+
+  useEffect(() => {
+    if (!mqttError) return;
+    console.error(mqttError);
+  }, [mqttError]);
+
+  useEffect(() => {
+    if (!latestMessage) return;
+
+    if (
+      latestMessage.location &&
+      Number.isFinite(latestMessage.location.lat) &&
+      Number.isFinite(latestMessage.location.lng)
+    ) {
+      setLiveVehicleLocation({
+        lat: latestMessage.location.lat,
+        lng: latestMessage.location.lng,
+        bearing: latestMessage.bearing ? Number(latestMessage.bearing) : undefined,
+      });
+    }
+
+    const selectedSessionId = selectedSession?.sessionId ? String(selectedSession.sessionId) : undefined;
+    const messageSessionId = latestMessage.session_id ? String(latestMessage.session_id) : undefined;
+    if (selectedSessionId && messageSessionId && selectedSessionId !== messageSessionId) {
+      return;
+    }
+
+    setLiveNavigation({
+      originLabel: coordinateLabel(latestMessage.navigation?.origin),
+      targetLabel: coordinateLabel(latestMessage.navigation?.target),
+    });
+
+    const controllerId = String(latestMessage.controller_id ?? "").trim();
+    if (!controllerId) return;
+
+    const nextStatus = mapMqttEventToControllerStatus(latestMessage.event);
+    setControllers((prev) => {
+      const existing = prev.find((controller) => controller.id === controllerId);
+      if (!existing) {
+        return [
+          ...prev,
+          {
+            id: controllerId,
+            location: controllerId,
+            status: nextStatus,
+            distance: latestMessage.navigation?.distance || "-",
+            eta: latestMessage.navigation?.eta || "-",
+          },
+        ];
+      }
+
+      return prev.map((controller) =>
+        controller.id === controllerId
+          ? {
+              ...controller,
+              status: nextStatus,
+              distance: latestMessage.navigation?.distance || controller.distance,
+              eta: latestMessage.navigation?.eta || controller.eta,
+            }
+          : controller
+      );
+    });
+  }, [latestMessage, selectedSession?.sessionId]);
+
+  useEffect(() => {
     const fetchControllers = async () => {
       const emergencyId = selectedSession?.emergencyId;
       const issuedBy = currentUser?.id;
@@ -504,13 +679,43 @@ export default function UserDashboardPage() {
 
         setControllers(mapped);
       } catch (err) {
-        console.error("Failed to fetch controllers:", err);
+        handleError(err);
         setControllers([]);
       }
     };
 
     fetchControllers();
   }, [selectedSession?.emergencyId, currentUser?.id]);
+
+  useEffect(() => {
+    const publishPolylineForSelectedVehicle = async () => {
+      if (!isAuthenticated) return;
+      if (!selectedVehicleId || assignedHospitalId === undefined) return;
+      if (!selectedSession?.polyline) return;
+
+      const coordinates = decodePolylineToCoordinates(selectedSession.polyline);
+      if (coordinates.length === 0) return;
+
+      const publishKey = `${assignedHospitalId}:${selectedVehicleId}:${selectedSession.sessionId ?? ""}:${selectedSession.polyline}`;
+      if (lastPublishedPolylineRef.current === publishKey) return;
+
+      try {
+        await apiRequestWithBase(
+          POLYLINE_API_BASE_URL,
+          `/polyline/start/publisher/${assignedHospitalId}/${selectedVehicleId}`,
+          {
+          method: "POST",
+          body: JSON.stringify({ coordinates }),
+          }
+        );
+        lastPublishedPolylineRef.current = publishKey;
+      } catch (error) {
+        handleError(error);
+      }
+    };
+
+    publishPolylineForSelectedVehicle();
+  }, [isAuthenticated, assignedHospitalId, selectedVehicleId, selectedSession?.sessionId, selectedSession?.polyline]);
 
 
   // Find the selected ambulance object and map to LiveRoute type
@@ -519,10 +724,11 @@ export default function UserDashboardPage() {
     ? {
         ...selectedAmbulanceBase,
         eta: selectedSession?.duration ?? selectedAmbulanceBase.eta,
-        distance:
+        distance: (
           typeof selectedSession?.distance === "number" && Number.isFinite(selectedSession.distance)
             ? selectedSession.distance.toFixed(2)
-            : selectedAmbulanceBase.distance,
+            : selectedAmbulanceBase.distance
+        ),
       }
     : undefined;
 
@@ -559,8 +765,8 @@ export default function UserDashboardPage() {
           <LiveRoute
             vehicleId={selectedVehicle}
             ambulance={selectedAmbulance}
-            originLocation={selectedSession?.originLocation}
-            targetLocation={selectedSession?.targetLocation}
+            originLocation={liveNavigation?.originLabel ?? selectedSession?.originLocation}
+            targetLocation={liveNavigation?.targetLabel ?? selectedSession?.targetLocation}
             departedAt={selectedSession?.startTime}
             controllers={controllers}
           />
@@ -587,6 +793,7 @@ export default function UserDashboardPage() {
               originMarkers={filteredOriginMarkers}
               routes={filteredRoutes}
               controllers={controllers}
+              liveVehicleLocation={liveVehicleLocation}
               routeInfo={{
                 duration: selectedSession?.duration,
                 distanceKm: selectedSession?.distance,
@@ -595,6 +802,23 @@ export default function UserDashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* Error Modal */}
+      <Dialog open={showError} onOpenChange={setShowError}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Oops! Something went wrong</DialogTitle>
+            <DialogDescription>
+              {errorMessage}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={() => setShowError(false)} className="w-full">
+              Got it
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

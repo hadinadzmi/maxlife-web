@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { Hospital } from "@/types/hospital";
@@ -115,16 +115,6 @@ export default function HospitalsPage() {
     setToasts(prev => prev.filter(toast => toast.id !== id));
   };
 
-  useEffect(() => {
-    if (!isAuthenticated) {
-      router.push("/login");
-      return;
-    }
-    
-    fetchHospitals();
-    fetchVehicles();
-    fetchUsers();
-  }, [isAuthenticated, router, currentUser]);
 
   useEffect(() => {
     // Initialize autocomplete when modal opens
@@ -158,7 +148,7 @@ export default function HospitalsPage() {
     };
   }, [isModalOpen]);
 
-  const fetchHospitals = async () => {
+  const fetchHospitals = useCallback(async () => {
     try {
       setIsLoading(true);
       setError(null);
@@ -186,9 +176,9 @@ export default function HospitalsPage() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [currentUser]);
 
-  const fetchVehicles = async () => {
+  const fetchVehicles = useCallback(async () => {
     try {
       setIsVehiclesLoading(true);
       const userId = currentUser?.id;
@@ -234,7 +224,7 @@ export default function HospitalsPage() {
     } finally {
       setIsVehiclesLoading(false);
     }
-  };
+  }, [currentUser]);
 
   const fetchAssignedUsers = async (vehicleId: number) => {
     if (!vehicleId) return;
@@ -272,7 +262,7 @@ export default function HospitalsPage() {
     }
   };
 
-  const fetchUsers = async () => {
+  const fetchUsers = useCallback(async () => {
     try {
       setIsUsersLoading(true);
       const userId = currentUser?.id;
@@ -311,7 +301,19 @@ export default function HospitalsPage() {
     } finally {
       setIsUsersLoading(false);
     }
-  };
+  }, [currentUser]);
+
+  // initial data load when auth state or dependencies change
+  useEffect(() => {
+    if (!isAuthenticated) {
+      router.push("/login");
+      return;
+    }
+
+    fetchHospitals();
+    fetchVehicles();
+    fetchUsers();
+  }, [isAuthenticated, router, currentUser, fetchHospitals, fetchVehicles, fetchUsers]);
 
   const filteredAndSortedHospitals = useMemo(() => {
     let filtered = hospitals.filter((hospital) => {
@@ -1519,7 +1521,7 @@ export default function HospitalsPage() {
           </DialogHeader>
           <div className="space-y-3 text-sm text-muted-foreground">
             <p className="text-base">
-              Are you sure you want to delete <span className="font-semibold text-foreground">"{deleteConfirmation.hospitalName}"</span>?
+              Are you sure you want to delete <span className="font-semibold text-foreground">&quot;{deleteConfirmation.hospitalName}&quot;</span>?
             </p>
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm">
               <p className="font-semibold text-amber-900 mb-2">⚠️ Warning: This will also delete:</p>
