@@ -14,10 +14,11 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const router = useRouter();
-  const { login, isAuthenticated, user } = useAuth();
+  const { login, isAuthenticated, isInitializing, user } = useAuth();
 
 
   useEffect(() => {
+    if (isInitializing) return;
     if (isAuthenticated && user) {
       if (user.role === "admin") {
         router.push("/dashboard");
@@ -25,7 +26,7 @@ export default function LoginPage() {
         router.push("/dashboard");
       }
     }
-  }, [isAuthenticated, user, router]);
+  }, [isInitializing, isAuthenticated, user, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

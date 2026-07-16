@@ -56,7 +56,7 @@ interface AssignedUserItem {
 
 export default function HospitalsPage() {
   const router = useRouter();
-  const { isAuthenticated, user: currentUser } = useAuth();
+  const { isAuthenticated, isInitializing, user: currentUser } = useAuth();
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [vehicles, setVehicles] = useState<VehicleItem[]>([]);
   const [isVehiclesLoading, setIsVehiclesLoading] = useState(false);
@@ -305,6 +305,7 @@ export default function HospitalsPage() {
 
   // initial data load when auth state or dependencies change
   useEffect(() => {
+    if (isInitializing) return;
     if (!isAuthenticated) {
       router.push("/login");
       return;
@@ -313,7 +314,7 @@ export default function HospitalsPage() {
     fetchHospitals();
     fetchVehicles();
     fetchUsers();
-  }, [isAuthenticated, router, currentUser, fetchHospitals, fetchVehicles, fetchUsers]);
+  }, [isInitializing, isAuthenticated, router, currentUser, fetchHospitals, fetchVehicles, fetchUsers]);
 
   const filteredAndSortedHospitals = useMemo(() => {
     let filtered = hospitals.filter((hospital) => {
@@ -705,7 +706,7 @@ export default function HospitalsPage() {
     }
   };
 
-  if (!isAuthenticated) {
+  if (isInitializing || !isAuthenticated) {
     return null;
   }
 

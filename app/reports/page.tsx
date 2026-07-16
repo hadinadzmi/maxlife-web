@@ -17,7 +17,7 @@ import * as XLSX from "xlsx";
 
 export default function ReportsPage() {
   const router = useRouter();
-  const { isAuthenticated, user: currentUser } = useAuth();
+  const { isAuthenticated, isInitializing, user: currentUser } = useAuth();
   const [reports, setReports] = useState<ReportSession[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [vehicleMap, setVehicleMap] = useState<Record<string, string>>({});
@@ -29,17 +29,18 @@ export default function ReportsPage() {
   const pageSize = 5;
 
   useEffect(() => {
+    if (isInitializing) return;
     if (!isAuthenticated) {
       router.push("/login");
       return;
     }
     fetchReports();
-  }, [isAuthenticated, router, vehicleMap, currentUser?.id]);
+  }, [isInitializing, isAuthenticated, router, vehicleMap, currentUser?.id]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (isInitializing || !isAuthenticated) return;
     fetchVehicles();
-  }, [isAuthenticated, currentUser?.id]);
+  }, [isInitializing, isAuthenticated, currentUser?.id]);
 
   const fetchVehicles = async () => {
     try {
@@ -277,7 +278,7 @@ export default function ReportsPage() {
     XLSX.writeFile(workbook, `reports_${rangeLabel}.xlsx`);
   };
 
-  if (!isAuthenticated) {
+  if (isInitializing || !isAuthenticated) {
     return null;
   }
 

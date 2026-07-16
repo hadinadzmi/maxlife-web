@@ -24,7 +24,8 @@ interface RouteInfo {
 interface ControllerMarker {
   id: string;
   location: string;
-  status: "green" | "pending" | "inactive";
+  status: "green" | "arriving" | "pending" | "inactive" | "passed";
+  statusLabel?: string;
   distance: string;
   eta: string;
   lat?: number;
@@ -175,24 +176,93 @@ export function DashboardMap({
     `;
     return {
       url: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`,
-      // Increased from (30, 60) to (90, 90) for high visibility
       scaledSize: new google.maps.Size(90, 90),
-      // Anchor must be half of scaledSize to keep it centered on the road
       anchor: new google.maps.Point(45, 45),
     };
   };
 
-  const checkpointIcon = {
-    url: `data:image/svg+xml;utf8,${encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="34" viewBox="0 0 22 34">
-        <rect x="1" y="1" width="20" height="32" rx="4" fill="#0f172a" stroke="#e2e8f0" stroke-width="1.5"/>
-        <circle cx="11" cy="9" r="4" fill="#ef4444"/>
-        <circle cx="11" cy="17" r="4" fill="#f59e0b"/>
-        <circle cx="11" cy="25" r="4" fill="#22c55e"/>
-      </svg>`
-    )}`,
-    scaledSize: new google.maps.Size(22, 34),
-    anchor: new google.maps.Point(11, 34),
+  const createCheckpointIcon = (status: ControllerMarker["status"]) => {
+    // Passed: all lights grey (ambulance already went through)
+    if (status === "passed") {
+      const grey = "#94a3b8";
+      return {
+        url: `data:image/svg+xml;utf8,${encodeURIComponent(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="34" viewBox="0 0 22 34">
+            <rect x="1" y="1" width="20" height="32" rx="4" fill="#0f172a" stroke="#e2e8f0" stroke-width="1.5"/>
+            <circle cx="11" cy="9" r="4" fill="${grey}"/>
+            <circle cx="11" cy="17" r="4" fill="${grey}"/>
+            <circle cx="11" cy="25" r="4" fill="${grey}"/>
+          </svg>`
+        )}`,
+        scaledSize: new google.maps.Size(22, 34),
+        anchor: new google.maps.Point(11, 34),
+      };
+    }
+
+    const red = "#fca5a5";
+    // arriving: bright orange amber; pending (activating): standard amber; else dim
+    const amber =
+      status === "arriving" ? "#f97316"
+      : status === "pending" ? "#f59e0b"
+      : "#fde68a";
+    const green = status === "green" ? "#22c55e" : "#bbf7d0";
+
+    return {
+      url: `data:image/svg+xml;utf8,${encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="34" viewBox="0 0 22 34">
+          <rect x="1" y="1" width="20" height="32" rx="4" fill="#0f172a" stroke="#e2e8f0" stroke-width="1.5"/>
+          <circle cx="11" cy="9" r="4" fill="${red}"/>
+          <circle cx="11" cy="17" r="4" fill="${amber}"/>
+          <circle cx="11" cy="25" r="4" fill="${green}"/>
+        </svg>`
+      )}`,
+      scaledSize: new google.maps.Size(22, 34),
+      anchor: new google.maps.Point(11, 34),
+    };
+  };
+
+  const splitPathAtVehicle = (
+    path: google.maps.LatLng[] | google.maps.LatLngLiteral[],
+    vehicle?: LiveVehicleLocation
+  ) => {
+    if (!vehicle || path.length < 2) {
+      return {
+        completedPath: [] as google.maps.LatLng[] | google.maps.LatLngLiteral[],
+        remainingPath: path,
+      };
+    }
+
+    const vehiclePoint = { lat: Number(vehicle.lat), lng: Number(vehicle.lng) };
+    if (!Number.isFinite(vehiclePoint.lat) || !Number.isFinite(vehiclePoint.lng)) {
+      return {
+        completedPath: [] as google.maps.LatLng[] | google.maps.LatLngLiteral[],
+        remainingPath: path,
+      };
+    }
+
+    const points = path.map((point) => ({
+      lat: typeof point.lat === "function" ? point.lat() : point.lat,
+      lng: typeof point.lng === "function" ? point.lng() : point.lng,
+    }));
+
+    let nearestIndex = 0;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+
+    points.forEach((point, index) => {
+      const latDiff = point.lat - vehiclePoint.lat;
+      const lngDiff = point.lng - vehiclePoint.lng;
+      const distance = latDiff * latDiff + lngDiff * lngDiff;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestIndex = index;
+      }
+    });
+
+    const completedPath = [...points.slice(0, nearestIndex + 1), vehiclePoint];
+    const remainingTail = points.slice(nearestIndex + 1);
+    const remainingPath = [vehiclePoint, ...remainingTail];
+
+    return { completedPath, remainingPath };
   };
 
   // Initialize map
@@ -382,18 +452,35 @@ export function DashboardMap({
         return;
       }
 
-      const polyline = new google.maps.Polyline({
-        path,
-        geodesic: true,
-        strokeColor: "#2563eb",
-        strokeOpacity: 0.9,
-        strokeWeight: 3,
-      });
+      const { completedPath, remainingPath } = splitPathAtVehicle(path, liveVehicleLocation);
 
-      polyline.setMap(mapInstanceRef.current);
-      routePolylinesRef.current.push(polyline);
+      if (completedPath.length > 1) {
+        const completedPolyline = new google.maps.Polyline({
+          path: completedPath,
+          geodesic: true,
+          strokeColor: "#16a34a",
+          strokeOpacity: 0.95,
+          strokeWeight: 4,
+        });
+
+        completedPolyline.setMap(mapInstanceRef.current);
+        routePolylinesRef.current.push(completedPolyline);
+      }
+
+      if (remainingPath.length > 1) {
+        const plannedPolyline = new google.maps.Polyline({
+          path: remainingPath,
+          geodesic: true,
+          strokeColor: "#2563eb",
+          strokeOpacity: 0.9,
+          strokeWeight: 3,
+        });
+
+        plannedPolyline.setMap(mapInstanceRef.current);
+        routePolylinesRef.current.push(plannedPolyline);
+      }
     });
-  }, [routes, isMapLoaded]);
+  }, [routes, isMapLoaded, liveVehicleLocation]);
 
   useEffect(() => {
     if (!mapInstanceRef.current || !window.google || !isMapLoaded) return;
@@ -401,20 +488,51 @@ export function DashboardMap({
     const bounds = new google.maps.LatLngBounds();
 
     routes.forEach((route) => {
-      if (Number.isFinite(route.origin.lat) && Number.isFinite(route.origin.lng)) {
-        bounds.extend(route.origin);
+      let routePointsAdded = false;
+
+      if (route.encodedPolyline && window.google?.maps?.geometry?.encoding) {
+        const decodedPath = google.maps.geometry.encoding.decodePath(route.encodedPolyline);
+        if (decodedPath.length > 0) {
+          decodedPath.forEach((point) => {
+            bounds.extend(point);
+          });
+          routePointsAdded = true;
+        }
       }
-      if (Number.isFinite(route.target.lat) && Number.isFinite(route.target.lng)) {
-        bounds.extend(route.target);
+
+      // Fallback to origin/target for routes without valid polyline geometry.
+      if (!routePointsAdded) {
+        if (Number.isFinite(route.origin.lat) && Number.isFinite(route.origin.lng)) {
+          bounds.extend(route.origin);
+        }
+        if (Number.isFinite(route.target.lat) && Number.isFinite(route.target.lng)) {
+          bounds.extend(route.target);
+        }
       }
     });
 
+    if (
+      liveVehicleLocation &&
+      Number.isFinite(liveVehicleLocation.lat) &&
+      Number.isFinite(liveVehicleLocation.lng)
+    ) {
+      bounds.extend({ lat: liveVehicleLocation.lat, lng: liveVehicleLocation.lng });
+    }
+
     if (bounds.isEmpty()) {
+      if (
+        liveVehicleLocation &&
+        Number.isFinite(liveVehicleLocation.lat) &&
+        Number.isFinite(liveVehicleLocation.lng)
+      ) {
+        mapInstanceRef.current.setCenter({ lat: liveVehicleLocation.lat, lng: liveVehicleLocation.lng });
+        mapInstanceRef.current.setZoom(16);
+      }
       return;
     }
 
     mapInstanceRef.current.fitBounds(bounds, 80);
-  }, [routes, isMapLoaded]);
+  }, [routes, isMapLoaded, liveVehicleLocation]);
 
   // Add controller markers (traffic light)
   useEffect(() => {
@@ -431,7 +549,7 @@ export function DashboardMap({
         position: { lat, lng },
         map: mapInstanceRef.current,
         title: controller.location || "Controller",
-        icon: checkpointIcon,
+        icon: createCheckpointIcon(controller.status),
         zIndex: 880,
       });
 

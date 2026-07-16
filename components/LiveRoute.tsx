@@ -20,7 +20,8 @@ interface LiveRouteProps {
 interface TrafficLight {
   id: string;
   location: string;
-  status: 'green' | 'pending' | 'inactive';
+  status: 'green' | 'arriving' | 'pending' | 'inactive' | 'passed';
+  statusLabel?: string;
   distance: string;
   eta: string;
 }
@@ -28,7 +29,7 @@ interface TrafficLight {
 export function LiveRoute({ vehicleId, ambulance, originLocation, targetLocation, departedAt, controllers = [] }: LiveRouteProps) {
   const isEnRoute = ambulance?.status === 'en-route';
   const totalControllers = controllers.length;
-  const passedControllers = controllers.filter((controller) => controller.status === "green").length;
+  const passedControllers = controllers.filter((controller) => controller.status === "green" || controller.status === "passed").length;
 
   return (
     <div className="w-80 bg-gradient-to-b from-slate-50 to-slate-100 border-r border-slate-300 flex flex-col overflow-hidden shadow-lg">
@@ -84,8 +85,12 @@ export function LiveRoute({ vehicleId, ambulance, originLocation, targetLocation
                       className={`w-5 h-5 rounded flex items-center justify-center border-2 flex-shrink-0 shadow-sm ${
                         light.status === 'green'
                           ? 'bg-green-100 border-green-600'
+                          : light.status === 'passed'
+                          ? 'bg-slate-100 border-slate-400'
+                          : light.status === 'arriving'
+                          ? 'bg-orange-100 border-orange-500 animate-pulse'
                           : light.status === 'pending'
-                          ? 'bg-yellow-100 border-yellow-600 animate-pulse'
+                          ? 'bg-yellow-100 border-yellow-500 animate-pulse'
                           : 'bg-slate-200 border-slate-400'
                       }`}
                     >
@@ -93,8 +98,12 @@ export function LiveRoute({ vehicleId, ambulance, originLocation, targetLocation
                         className={`w-1.5 h-1.5 rounded-full ${
                           light.status === 'green'
                             ? 'bg-green-600'
+                            : light.status === 'passed'
+                            ? 'bg-slate-400'
+                            : light.status === 'arriving'
+                            ? 'bg-orange-500'
                             : light.status === 'pending'
-                            ? 'bg-yellow-600'
+                            ? 'bg-yellow-500'
                             : 'bg-slate-500'
                         }`}
                       ></div>
@@ -102,8 +111,8 @@ export function LiveRoute({ vehicleId, ambulance, originLocation, targetLocation
                     {index < controllers.length - 1 && (
                       <div
                         className={`w-0.5 h-4 ${
-                          light.status === 'green'
-                            ? 'bg-green-500'
+                          light.status === 'green' || light.status === 'passed'
+                            ? 'bg-slate-300'
                             : 'bg-slate-300'
                         }`}
                       ></div>
@@ -112,27 +121,36 @@ export function LiveRoute({ vehicleId, ambulance, originLocation, targetLocation
 
                   <div className="flex-1 bg-white rounded px-2 py-1 border border-slate-200 shadow-sm">
                     <div className="flex items-center justify-between">
-                      <div className="text-xs font-medium text-slate-900">{light.id}</div>
+                      <div className={`text-xs font-medium ${ light.status === 'passed' ? 'text-slate-400' : 'text-slate-900' }`}>{light.id}</div>
                       <div
                         className={`text-xs px-1 py-0.5 rounded font-medium ${
                           light.status === 'green'
                             ? 'bg-green-100 text-green-700'
+                            : light.status === 'passed'
+                            ? 'bg-slate-100 text-slate-400'
+                            : light.status === 'arriving'
+                            ? 'bg-orange-100 text-orange-700'
                             : light.status === 'pending'
                             ? 'bg-yellow-100 text-yellow-700'
-                            : 'bg-slate-100 text-slate-600'
+                            : 'bg-slate-100 text-slate-500'
                         }`}
                       >
-                        {light.status === 'green'
-                          ? 'GREEN'
-                          : light.status === 'pending'
-                          ? 'ACTIVATING'
-                          : 'STANDBY'}
+                        {light.statusLabel ||
+                          (light.status === 'green'
+                            ? 'GREEN'
+                            : light.status === 'passed'
+                            ? 'LEAVING'
+                            : light.status === 'arriving'
+                            ? 'ARRIVING'
+                            : light.status === 'pending'
+                            ? 'ACTIVATING'
+                            : 'STANDBY')}
                       </div>
                     </div>
-                    <div className="text-xs text-slate-600">{light.location}</div>
+                    <div className={`text-xs ${ light.status === 'passed' ? 'text-slate-400' : 'text-slate-600' }`}>{light.location}</div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs text-slate-500">{light.distance}</span>
-                      <span className="text-xs text-slate-500 flex items-center gap-0.5">
+                      <span className={`text-xs ${ light.status === 'passed' ? 'text-slate-400' : 'text-slate-500' }`}>{light.distance}</span>
+                      <span className={`text-xs flex items-center gap-0.5 ${ light.status === 'passed' ? 'text-slate-400' : 'text-slate-500' }`}>
                         <Clock className="w-2.5 h-2.5" />
                         {light.eta}
                       </span>

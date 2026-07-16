@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
-import { apiRequest, apiRequestWithBase, POLYLINE_API_BASE_URL } from "@/lib/api";
+import { apiRequest } from "@/lib/api";
 import { AppHeader } from "@/components/AppHeader";
 import { SearchFilters } from "./SearchFilters";
 import { LiveRoute } from "../../components/LiveRoute";
@@ -11,7 +11,7 @@ import { DashboardMap } from "./DashboardMap";
 import { PastReports } from "./PastReports";
 import { Hospital } from "@/types/hospital";
 import { useLiveVehicleUpdates } from "@/lib/mqtt/useLiveVehicleUpdates";
-import { MqttEvent } from "@/types/mqtt";
+import { MqttControllerTarget, MqttEvent, MqttLiveUpdatePayload } from "@/types/mqtt";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 
@@ -82,7 +82,8 @@ interface ControllerItem {
 interface LiveController {
   id: string;
   location: string;
-  status: "green" | "pending" | "inactive";
+  status: "green" | "arriving" | "pending" | "inactive" | "passed";
+  statusLabel?: string;
   distance: string;
   eta: string;
   lat?: number;
@@ -103,73 +104,228 @@ interface LiveNavigationInfo {
   targetLabel?: string;
 }
 
-interface PolylineCoordinate {
-  latitude: number;
-  longitude: number;
-}
-
 function coordinateLabel(point?: { lat: number; lng: number }): string | undefined {
   if (!point) return undefined;
   if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) return undefined;
   return `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
 }
 
-function decodePolylineToCoordinates(encodedPolyline?: string): PolylineCoordinate[] {
-  if (!encodedPolyline) return [];
-
-  const coordinates: PolylineCoordinate[] = [];
-  let index = 0;
-  let latitude = 0;
-  let longitude = 0;
-
-  while (index < encodedPolyline.length) {
-    let result = 0;
-    let shift = 0;
-    let byte: number;
-
-    do {
-      byte = encodedPolyline.charCodeAt(index++) - 63;
-      result |= (byte & 0x1f) << shift;
-      shift += 5;
-    } while (byte >= 0x20 && index < encodedPolyline.length + 1);
-
-    const deltaLatitude = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
-    latitude += deltaLatitude;
-
-    result = 0;
-    shift = 0;
-
-    do {
-      byte = encodedPolyline.charCodeAt(index++) - 63;
-      result |= (byte & 0x1f) << shift;
-      shift += 5;
-    } while (byte >= 0x20 && index < encodedPolyline.length + 1);
-
-    const deltaLongitude = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
-    longitude += deltaLongitude;
-
-    coordinates.push({
-      latitude: latitude / 1e5,
-      longitude: longitude / 1e5,
-    });
-  }
-
-  return coordinates.filter(
-    (coordinate) => Number.isFinite(coordinate.latitude) && Number.isFinite(coordinate.longitude)
-  );
-}
-
 function mapMqttEventToControllerStatus(event: MqttEvent): LiveController["status"] {
   switch (event) {
+    case "LEAVING":
+    case "LEFT":
     case "PASS":
+      return "passed";
     case "COMPLETED":
+    case "END":
       return "green";
     case "ARRIVING":
+      return "arriving";
+    case "START":
+    case "LIVE":
     case "MOVING":
       return "pending";
     default:
       return "inactive";
   }
+}
+
+function mapControllerStatusLabel(input?: string): LiveController["status"] {
+  const normalized = String(input ?? "").trim().toUpperCase();
+  switch (normalized) {
+    case "LEAVING":
+    case "LEFT":
+    case "PASS":
+    case "PASSED":
+      return "passed";
+    case "END":
+    case "COMPLETED":
+    case "GREEN":
+      return "green";
+    case "ARRIVING":
+      return "arriving";
+    case "START":
+    case "MOVING":
+    case "LIVE":
+    case "PENDING":
+    case "ACTIVATING":
+      return "pending";
+    default:
+      return "inactive";
+  }
+}
+
+function formatControllerDistance(distance?: number): string {
+  if (distance === undefined || !Number.isFinite(distance)) return "-";
+  return `${Math.round(distance)} m`;
+}
+
+function formatControllerEta(etaSeconds?: number): string {
+  if (etaSeconds === undefined || !Number.isFinite(etaSeconds)) return "-";
+  if (etaSeconds <= 0) return "0 sec";
+  return `${Math.round(etaSeconds)} sec`;
+}
+
+function formatRouteEta(etaSeconds?: number): string | undefined {
+  if (etaSeconds === undefined || !Number.isFinite(etaSeconds)) return undefined;
+  if (etaSeconds <= 0) return "0";
+
+  const minutes = etaSeconds / 60;
+  return String(Math.max(1, Math.round(minutes)));
+}
+
+function formatRouteDistanceKm(distanceMeters?: number): string | undefined {
+  if (distanceMeters === undefined || !Number.isFinite(distanceMeters)) return undefined;
+  return (distanceMeters / 1000).toFixed(1);
+}
+
+function isSessionClosedEvent(event?: MqttEvent, status?: string): boolean {
+  const normalizedStatus = String(status ?? "").trim().toUpperCase();
+  return event === "END" || event === "COMPLETED" || normalizedStatus === "END" || normalizedStatus === "COMPLETED";
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function toPositiveFiniteNumber(value: unknown): number | undefined {
+  const parsed = toFiniteNumber(value);
+  return parsed !== undefined && parsed > 0 ? parsed : undefined;
+}
+
+function compareTargetsByDistanceEta(a: MqttControllerTarget, b: MqttControllerTarget): number {
+  const distanceA = toFiniteNumber(a.distance ?? a.dist);
+  const distanceB = toFiniteNumber(b.distance ?? b.dist);
+  const etaA = toFiniteNumber(a.eta);
+  const etaB = toFiniteNumber(b.eta);
+
+  const distanceScoreA = distanceA ?? Number.POSITIVE_INFINITY;
+  const distanceScoreB = distanceB ?? Number.POSITIVE_INFINITY;
+  if (distanceScoreA !== distanceScoreB) return distanceScoreA - distanceScoreB;
+
+  const etaScoreA = etaA ?? Number.POSITIVE_INFINITY;
+  const etaScoreB = etaB ?? Number.POSITIVE_INFINITY;
+  if (etaScoreA !== etaScoreB) return etaScoreA - etaScoreB;
+
+  return String(a.cid).localeCompare(String(b.cid));
+}
+
+function isMessageRelevant(
+  message: MqttLiveUpdatePayload | null,
+  selectedSessionId?: string,
+  selectedVehicleId?: string,
+  assignedHospitalId?: number
+) {
+  if (!message) return false;
+
+  const messageVehicleId = String(message.vehicle_id ?? "").trim();
+  if (selectedVehicleId && messageVehicleId && messageVehicleId !== selectedVehicleId) {
+    return false;
+  }
+
+  const messageSessionId = String(message.session_id ?? "").trim();
+  const shouldCheckSession = !messageVehicleId;
+  if (shouldCheckSession && selectedSessionId && messageSessionId && messageSessionId !== selectedSessionId) {
+    return false;
+  }
+
+  if (assignedHospitalId !== undefined && message.hospital_id !== undefined) {
+    const numericHospitalId = Number(message.hospital_id);
+    if (Number.isFinite(numericHospitalId)) {
+      if (numericHospitalId !== assignedHospitalId) return false;
+    } else {
+      const normalizedHospitalId = String(message.hospital_id).trim();
+      if (normalizedHospitalId && normalizedHospitalId !== String(assignedHospitalId)) return false;
+    }
+  }
+
+  return true;
+}
+
+function buildSequenceStatusFromEvent(event: MqttEvent, index: number): LiveController["status"] {
+  if (event === "ARRIVING") {
+    return index === 0 ? "arriving" : "inactive";
+  }
+
+  if (event === "MOVING" || event === "LIVE" || event === "START") {
+    return index === 0 ? "pending" : "inactive";
+  }
+
+  if (event === "LEAVING" || event === "LEFT" || event === "PASS") {
+    if (index === 0) return "passed";
+    if (index === 1) return "arriving";
+    return "inactive";
+  }
+
+  if (event === "COMPLETED" || event === "END") {
+    return "green";
+  }
+
+  return "inactive";
+}
+
+function getCurrentTargetId(message: MqttLiveUpdatePayload): string | undefined {
+  const explicit = String(message.controller_id ?? "").trim();
+  if (explicit) return explicit;
+
+  const targetWithStatus = message.targets?.find((target) => String(target.status ?? "").trim());
+  if (targetWithStatus) return targetWithStatus.cid;
+
+  return undefined;
+}
+
+function mapTargetsToControllers(
+  targets: MqttControllerTarget[],
+  previousControllers: LiveController[],
+  message: MqttLiveUpdatePayload,
+  activeControllerId?: string,
+  markAbsentAsPassed = false
+): LiveController[] {
+  const previousById = new Map(previousControllers.map((controller) => [controller.id, controller]));
+  const orderedTargets = [...targets].sort(compareTargetsByDistanceEta);
+  const currentTargetId = activeControllerId || getCurrentTargetId(message);
+  const incomingTargetIds = new Set(orderedTargets.map((target) => target.cid));
+  const isLeavingEvent = message.event === "LEAVING";
+
+  const updatedControllers = orderedTargets.map((target, index) => {
+    const previous = previousById.get(target.cid);
+    const isLeavingTarget = isLeavingEvent && index === 0;
+    const statusLabel = String(target.status ?? (currentTargetId === target.cid ? message.status ?? message.event : ""))
+      .trim()
+      .toUpperCase();
+
+    const sequenceStatus = buildSequenceStatusFromEvent(message.event, index);
+    const fallbackStatus =
+      currentTargetId === target.cid
+        ? mapMqttEventToControllerStatus(message.event)
+        : previous?.status ?? sequenceStatus;
+
+    return {
+      id: target.cid,
+      location: previous?.location ?? target.cid,
+      status: isLeavingTarget ? "passed" : statusLabel ? mapControllerStatusLabel(statusLabel) : fallbackStatus,
+      statusLabel: isLeavingTarget ? "LEAVING" : statusLabel || (currentTargetId === target.cid ? message.event : undefined),
+      distance: formatControllerDistance(target.distance ?? target.dist),
+      eta: formatControllerEta(target.eta),
+      lat: previous?.lat,
+      lng: previous?.lng,
+    } as LiveController;
+  });
+
+  // Keep non-target controllers visible so partial MQTT updates do not collapse the list.
+  const updatedIds = new Set(updatedControllers.map((controller) => controller.id));
+  const untouchedControllers = previousControllers
+    .filter((controller) => !updatedIds.has(controller.id))
+    .map((controller) =>
+      // If this is a full-sequence update (seq topic), any controller absent from the
+      // incoming list has already been passed by the ambulance — mark it as such.
+      markAbsentAsPassed && controller.status !== "passed"
+        ? { ...controller, status: "passed" as const, statusLabel: "LEAVING" }
+        : controller
+    );
+
+  return [...updatedControllers, ...untouchedControllers];
 }
 
 // Map backend status to LiveRouteStatus
@@ -192,7 +348,7 @@ function mapToLiveRouteAmbulance(amb?: AmbulanceData): LiveRouteAmbulance | unde
 
 export default function UserDashboardPage() {
   const router = useRouter();
-  const { isAuthenticated, user: currentUser } = useAuth();
+  const { isAuthenticated, isInitializing, user: currentUser } = useAuth();
   const ignoreVehicleFilter = false;
 
   // SearchFilters state
@@ -212,7 +368,63 @@ export default function UserDashboardPage() {
   const [liveNavigation, setLiveNavigation] = useState<LiveNavigationInfo | null>(null);
   const [showError, setShowError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const lastPublishedPolylineRef = useRef<string | null>(null);
+
+  const clearEndedSessionState = useCallback(
+    (endedSessionIdRaw?: string, endedVehicleIdRaw?: string) => {
+      const endedSessionId = String(endedSessionIdRaw ?? "").trim();
+      const endedVehicleId = String(endedVehicleIdRaw ?? "").trim();
+
+      if (!endedSessionId && !endedVehicleId) {
+        return;
+      }
+
+      const vehicleKeysToRemove = new Set<string>();
+      if (endedVehicleId) {
+        vehicleKeysToRemove.add(endedVehicleId);
+      }
+
+      sessions.forEach((session) => {
+        const sessionId = String(session.sessionId ?? "").trim();
+        const isSameSession = endedSessionId && sessionId && sessionId === endedSessionId;
+        const isSameVehicle = endedVehicleId && session.vehicleKey === endedVehicleId;
+
+        if (isSameSession || isSameVehicle) {
+          if (session.vehicleKey) {
+            vehicleKeysToRemove.add(session.vehicleKey);
+          }
+        }
+      });
+
+      setSessions((prev) =>
+        prev.filter((session) => {
+          const sessionId = String(session.sessionId ?? "").trim();
+          const matchesSession = endedSessionId && sessionId && sessionId === endedSessionId;
+          const matchesVehicle = endedVehicleId && session.vehicleKey === endedVehicleId;
+          return !(matchesSession || matchesVehicle);
+        })
+      );
+
+      if (vehicleKeysToRemove.size > 0) {
+        setSessionVehicleIds((prev) => {
+          const next = new Set(prev);
+          vehicleKeysToRemove.forEach((vehicleKey) => next.delete(vehicleKey));
+          return next;
+        });
+
+        setOriginMarkers((prev) => prev.filter((marker) => !marker.vehicleKey || !vehicleKeysToRemove.has(marker.vehicleKey)));
+        setRoutes((prev) => prev.filter((route) => !route.vehicleKey || !vehicleKeysToRemove.has(route.vehicleKey)));
+
+        if (selectedVehicle && vehicleKeysToRemove.has(selectedVehicle)) {
+          setSelectedVehicle("");
+        }
+      }
+
+      setControllers([]);
+      setLiveVehicleLocation(undefined);
+      setLiveNavigation(null);
+    },
+    [sessions, selectedVehicle]
+  );
 
   // Handle errors with user-friendly message
   const handleError = (error: unknown) => {
@@ -226,7 +438,13 @@ export default function UserDashboardPage() {
     return Number.isFinite(normalizedHospitalId) ? normalizedHospitalId : undefined;
   }, [currentUser?.hospital_id]);
 
-  const { latestMessage, error: mqttError, isConfigured: isMqttConfigured } = useLiveVehicleUpdates({
+  const {
+    latestTelemetryMessage,
+    latestEventMessage,
+    latestSequenceMessage,
+    error: mqttError,
+    isConfigured: isMqttConfigured,
+  } = useLiveVehicleUpdates({
     hospitalId: assignedHospitalId,
     vehicleId: selectedVehicle || undefined,
   });
@@ -527,6 +745,14 @@ export default function UserDashboardPage() {
 
     if (isAuthenticated && currentUser?.id) {
       fetchEmergencySessions();
+
+      const refreshInterval = window.setInterval(() => {
+        fetchEmergencySessions();
+      }, 15000);
+
+      return () => {
+        window.clearInterval(refreshInterval);
+      };
     }
   }, [isAuthenticated, currentUser, selectedVehicleId, ignoreVehicleFilter]);
 
@@ -557,11 +783,12 @@ export default function UserDashboardPage() {
   }, [sessionVehicleIds]);
 
   useEffect(() => {
+    if (isInitializing) return;
     if (!isAuthenticated) {
       router.push("/login");
       return;
     }
-  }, [isAuthenticated, router]);
+  }, [isInitializing, isAuthenticated, router]);
 
   const selectedSession = useMemo(() => {
     if (ignoreVehicleFilter) return sessions[0];
@@ -589,62 +816,126 @@ export default function UserDashboardPage() {
   }, [mqttError]);
 
   useEffect(() => {
-    if (!latestMessage) return;
-
-    if (
-      latestMessage.location &&
-      Number.isFinite(latestMessage.location.lat) &&
-      Number.isFinite(latestMessage.location.lng)
-    ) {
-      setLiveVehicleLocation({
-        lat: latestMessage.location.lat,
-        lng: latestMessage.location.lng,
-        bearing: latestMessage.bearing ? Number(latestMessage.bearing) : undefined,
-      });
-    }
+    if (!latestSequenceMessage) return;
 
     const selectedSessionId = selectedSession?.sessionId ? String(selectedSession.sessionId) : undefined;
-    const messageSessionId = latestMessage.session_id ? String(latestMessage.session_id) : undefined;
-    if (selectedSessionId && messageSessionId && selectedSessionId !== messageSessionId) {
+    if (!isMessageRelevant(latestSequenceMessage, selectedSessionId, selectedVehicleId, assignedHospitalId)) {
       return;
     }
 
-    setLiveNavigation({
-      originLabel: coordinateLabel(latestMessage.navigation?.origin),
-      targetLabel: coordinateLabel(latestMessage.navigation?.target),
-    });
+    if (latestSequenceMessage.targets && latestSequenceMessage.targets.length > 0) {
+      setControllers((prev) =>
+        mapTargetsToControllers(latestSequenceMessage.targets ?? [], prev, latestSequenceMessage, undefined, true)
+      );
+    }
+  }, [latestSequenceMessage, assignedHospitalId, selectedSession?.sessionId, selectedVehicleId]);
 
-    const controllerId = String(latestMessage.controller_id ?? "").trim();
+  useEffect(() => {
+    if (!latestTelemetryMessage) return;
+
+    const selectedSessionId = selectedSession?.sessionId ? String(selectedSession.sessionId) : undefined;
+    if (!isMessageRelevant(latestTelemetryMessage, selectedSessionId, selectedVehicleId, assignedHospitalId)) {
+      return;
+    }
+
+    if (isSessionClosedEvent(latestTelemetryMessage.event, latestTelemetryMessage.status)) {
+      clearEndedSessionState(latestTelemetryMessage.session_id, latestTelemetryMessage.vehicle_id ?? selectedVehicleId);
+      return;
+    }
+
+    if (
+      latestTelemetryMessage?.location &&
+      Number.isFinite(latestTelemetryMessage.location.lat) &&
+      Number.isFinite(latestTelemetryMessage.location.lng)
+    ) {
+      setLiveVehicleLocation({
+        lat: latestTelemetryMessage.location.lat,
+        lng: latestTelemetryMessage.location.lng,
+        bearing: typeof latestTelemetryMessage.bearing === "number" ? latestTelemetryMessage.bearing : undefined,
+      });
+    }
+
+    const controllerId = String(latestTelemetryMessage?.controller_id ?? "").trim();
     if (!controllerId) return;
 
-    const nextStatus = mapMqttEventToControllerStatus(latestMessage.event);
-    setControllers((prev) => {
-      const existing = prev.find((controller) => controller.id === controllerId);
-      if (!existing) {
-        return [
-          ...prev,
-          {
-            id: controllerId,
-            location: controllerId,
-            status: nextStatus,
-            distance: latestMessage.navigation?.distance || "-",
-            eta: latestMessage.navigation?.eta || "-",
-          },
-        ];
-      }
-
-      return prev.map((controller) =>
+    const nextStatus = mapMqttEventToControllerStatus(latestTelemetryMessage.event);
+    setControllers((prev) =>
+      prev.map((controller) =>
         controller.id === controllerId
           ? {
               ...controller,
               status: nextStatus,
-              distance: latestMessage.navigation?.distance || controller.distance,
-              eta: latestMessage.navigation?.eta || controller.eta,
+              statusLabel: latestTelemetryMessage.event,
             }
           : controller
-      );
+      )
+    );
+  }, [latestTelemetryMessage, assignedHospitalId, selectedSession?.sessionId, selectedVehicleId, clearEndedSessionState]);
+
+  useEffect(() => {
+    if (!latestEventMessage) return;
+
+    const selectedSessionId = selectedSession?.sessionId ? String(selectedSession.sessionId) : undefined;
+    if (!isMessageRelevant(latestEventMessage, selectedSessionId, selectedVehicleId, assignedHospitalId)) {
+      return;
+    }
+
+    if (isSessionClosedEvent(latestEventMessage.event, latestEventMessage.status)) {
+      clearEndedSessionState(latestEventMessage.session_id, latestEventMessage.vehicle_id ?? selectedVehicleId);
+      return;
+    }
+
+    const activeControllerId =
+      latestTelemetryMessage &&
+      isMessageRelevant(latestTelemetryMessage, selectedSessionId, selectedVehicleId, assignedHospitalId)
+        ? String(latestTelemetryMessage.controller_id ?? "").trim() || undefined
+        : undefined;
+
+    setLiveNavigation({
+      originLabel: latestEventMessage.origin || coordinateLabel(latestEventMessage.navigation?.origin),
+      targetLabel: coordinateLabel(latestEventMessage.navigation?.target),
     });
-  }, [latestMessage, selectedSession?.sessionId]);
+
+    if (
+      latestEventMessage.location &&
+      Number.isFinite(latestEventMessage.location.lat) &&
+      Number.isFinite(latestEventMessage.location.lng)
+    ) {
+      setLiveVehicleLocation((previous) => ({
+        lat: latestEventMessage.location!.lat,
+        lng: latestEventMessage.location!.lng,
+        bearing:
+          typeof latestEventMessage.bearing === "number"
+            ? latestEventMessage.bearing
+            : previous?.bearing,
+      }));
+    }
+
+    if (latestEventMessage.targets && latestEventMessage.targets.length > 0) {
+      setControllers((prev) =>
+        mapTargetsToControllers(latestEventMessage.targets ?? [], prev, latestEventMessage, activeControllerId)
+      );
+      return;
+    }
+
+    const controllerId = String(getCurrentTargetId(latestEventMessage) ?? "").trim();
+    if (!controllerId) return;
+
+    const nextStatus = mapControllerStatusLabel(latestEventMessage.status ?? latestEventMessage.event);
+    setControllers((prev) =>
+      prev.map((controller) =>
+        controller.id === controllerId
+          ? {
+              ...controller,
+              status: nextStatus,
+              statusLabel: String(latestEventMessage.status ?? latestEventMessage.event).toUpperCase(),
+              distance: controller.distance,
+              eta: controller.eta,
+            }
+          : controller
+      )
+    );
+  }, [latestEventMessage, latestTelemetryMessage, assignedHospitalId, selectedSession?.sessionId, selectedVehicleId, clearEndedSessionState]);
 
   useEffect(() => {
     const fetchControllers = async () => {
@@ -668,7 +959,7 @@ export default function UserDashboardPage() {
               return {
                 id: String(controller.cId ?? controller.controllerId ?? "Controller"),
                 location: controller.desc || String(controller.cId ?? "Controller"),
-                status: isAlarm ? "pending" : isActive ? "green" : "inactive",
+                status: isAlarm ? "arriving" : "inactive",
                 distance: "-",
                 eta: "-",
                 lat: Number(controller.x),
@@ -687,50 +978,42 @@ export default function UserDashboardPage() {
     fetchControllers();
   }, [selectedSession?.emergencyId, currentUser?.id]);
 
-  useEffect(() => {
-    const publishPolylineForSelectedVehicle = async () => {
-      if (!isAuthenticated) return;
-      if (!selectedVehicleId || assignedHospitalId === undefined) return;
-      if (!selectedSession?.polyline) return;
-
-      const coordinates = decodePolylineToCoordinates(selectedSession.polyline);
-      if (coordinates.length === 0) return;
-
-      const publishKey = `${assignedHospitalId}:${selectedVehicleId}:${selectedSession.sessionId ?? ""}:${selectedSession.polyline}`;
-      if (lastPublishedPolylineRef.current === publishKey) return;
-
-      try {
-        await apiRequestWithBase(
-          POLYLINE_API_BASE_URL,
-          `/polyline/start/publisher/${assignedHospitalId}/${selectedVehicleId}`,
-          {
-          method: "POST",
-          body: JSON.stringify({ coordinates }),
-          }
-        );
-        lastPublishedPolylineRef.current = publishKey;
-      } catch (error) {
-        handleError(error);
-      }
-    };
-
-    publishPolylineForSelectedVehicle();
-  }, [isAuthenticated, assignedHospitalId, selectedVehicleId, selectedSession?.sessionId, selectedSession?.polyline]);
-
-
   // Find the selected ambulance object and map to LiveRoute type
   const selectedAmbulanceBase = mapToLiveRouteAmbulance(ambulances.find(a => a.id === selectedVehicle));
+  const selectedSessionId = selectedSession?.sessionId ? String(selectedSession.sessionId) : undefined;
+  const relevantEventMessage = isMessageRelevant(latestEventMessage, selectedSessionId, selectedVehicleId, assignedHospitalId)
+    ? latestEventMessage
+    : null;
+  const liveEtaMinutes = toPositiveFiniteNumber(relevantEventMessage?.eta);
+  const liveDistanceMeters = toPositiveFiniteNumber(relevantEventMessage?.dist);
+  const sessionDistanceKm =
+    typeof selectedSession?.distance === "number" && Number.isFinite(selectedSession.distance)
+      ? selectedSession.distance
+      : undefined;
+
   const selectedAmbulance = selectedAmbulanceBase
     ? {
         ...selectedAmbulanceBase,
-        eta: selectedSession?.duration ?? selectedAmbulanceBase.eta,
-        distance: (
-          typeof selectedSession?.distance === "number" && Number.isFinite(selectedSession.distance)
-            ? selectedSession.distance.toFixed(2)
-            : selectedAmbulanceBase.distance
-        ),
+        eta:
+          formatRouteEta(liveEtaMinutes) ??
+          selectedSession?.duration ??
+          selectedAmbulanceBase.eta,
+        distance:
+          formatRouteDistanceKm(liveDistanceMeters) ??
+          (sessionDistanceKm !== undefined ? sessionDistanceKm.toFixed(2) : selectedAmbulanceBase.distance),
       }
     : undefined;
+
+  if (isInitializing) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="flex flex-col items-center gap-3">
+          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-blue-600"></div>
+          <span className="text-sm text-slate-500">Loading dashboard…</span>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return null;
@@ -765,8 +1048,8 @@ export default function UserDashboardPage() {
           <LiveRoute
             vehicleId={selectedVehicle}
             ambulance={selectedAmbulance}
-            originLocation={liveNavigation?.originLabel ?? selectedSession?.originLocation}
-            targetLocation={liveNavigation?.targetLabel ?? selectedSession?.targetLocation}
+            originLocation={selectedSession?.originLocation ?? liveNavigation?.originLabel}
+            targetLocation={selectedSession?.targetLocation ?? liveNavigation?.targetLabel}
             departedAt={selectedSession?.startTime}
             controllers={controllers}
           />
@@ -795,8 +1078,11 @@ export default function UserDashboardPage() {
               controllers={controllers}
               liveVehicleLocation={liveVehicleLocation}
               routeInfo={{
-                duration: selectedSession?.duration,
-                distanceKm: selectedSession?.distance,
+                duration: formatRouteEta(liveEtaMinutes) ?? selectedSession?.duration,
+                distanceKm:
+                  liveDistanceMeters !== undefined
+                    ? liveDistanceMeters / 1000
+                    : sessionDistanceKm,
               }}
             />
           </div>

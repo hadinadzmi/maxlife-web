@@ -64,12 +64,12 @@ The dashboard now includes an MQTT template for live vehicle updates and traffic
 
 1. Copy `.env.example` to `.env.local`
 2. Replace these placeholder values with your real broker/topic:
-	 - `NEXT_PUBLIC_MQTT_BROKER_URL` (default: `ws://192.168.1.137:8083/mqtt`)
+	 - `NEXT_PUBLIC_MQTT_BROKER_URL` (default: `ws://192.168.4.85:8083/mqtt`)
 	 - `NEXT_PUBLIC_MQTT_TOPIC_PREFIX` (default: `maxlife/v1`)
 3. Restart the dev server after changing env vars.
 
 For polyline publishing endpoint, you can configure a separate API host:
-- `NEXT_PUBLIC_POLYLINE_API_BASE_URL` (default: `http://192.168.1.137:19082/api/v1`)
+- `NEXT_PUBLIC_POLYLINE_API_BASE_URL` (default: `http://192.168.4.85:19082/api/v1`)
 
 Expected MQTT payload (JSON):
 
@@ -98,7 +98,8 @@ Notes:
 
 The application connects to the MaxLife REST API for authentication:
 
-**API Endpoint**: `http://192.168.1.137:8080/maxlife-rest/api/v1/admin/login/webApp`
+**API Endpoint**: `http://192.168.4.85:8080/maxlife-rest/api/v1/admin/login/webApp`
+<!-- Old development endpoint: http://192.168.1.137:8080/maxlife-rest/api/v1/admin/login/webApp -->
 
 **Login Credentials**:
 - **Username**: `Admin_Max`

@@ -34,51 +34,40 @@ const fetchRoles = async (userId: string): Promise<Role[]> => {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isInitializing, setIsInitializing] = useState(true);
 
   useEffect(() => {
+    // Trust stored credentials immediately — no network round-trip on page load.
+    // Expired/invalid tokens will be caught by the auth:unauthorized event when
+    // real API calls return 401/403.
     const storedUser = localStorage.getItem("maxlife_user");
     const storedToken = localStorage.getItem("maxlife_token");
     if (storedUser && storedToken) {
-      // Validate token by making a test API call
-      validateToken(storedToken, JSON.parse(storedUser));
-    }
-  }, []);
-
-  const validateToken = async (token: string, userData: User) => {
-    try {
-      // Test the token with a simple API call
-      const response = await fetch(`${API_BASE_URL}/hospital/getAll/${userData.id}`, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-      });
-
-      if (response.ok) {
-        // Token is valid
-        localStorage.setItem("maxlife_token", token);
-        const roles = await fetchRoles(userData.id);
-        const roleObj = roles.find(r => Number(r.id) === Number(userData.role_id));
-        const updatedUser = { ...userData, role: roleObj ? roleObj.name.toLowerCase() : userData.role };
-        setUser(updatedUser);
+      try {
+        const userData: User = JSON.parse(storedUser);
+        setUser(userData);
         setIsAuthenticated(true);
-        localStorage.setItem("maxlife_user", JSON.stringify(updatedUser));
-      } else {
-        // Token is invalid or expired
+      } catch {
         localStorage.removeItem("maxlife_user");
         localStorage.removeItem("maxlife_token");
-        setUser(null);
-        setIsAuthenticated(false);
       }
-    } catch (error) {
-      // Error validating token
+    }
+    setIsInitializing(false);
+  }, []);
+
+  // Listen for 401/403 events dispatched by the API layer
+  useEffect(() => {
+    const handleUnauthorized = () => {
       localStorage.removeItem("maxlife_user");
       localStorage.removeItem("maxlife_token");
       setUser(null);
       setIsAuthenticated(false);
-    }
-  };
+      setIsInitializing(false);
+      window.location.href = "/login";
+    };
+    window.addEventListener("auth:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("auth:unauthorized", handleUnauthorized);
+  }, []);
 
   const login = async (username: string, password: string): Promise<boolean> => {
     try {
@@ -141,7 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, isAuthenticated, login, logout }}>
+    <AuthContext.Provider value={{ user, isAuthenticated, isInitializing, login, logout }}>
       {children}
     </AuthContext.Provider>
   );

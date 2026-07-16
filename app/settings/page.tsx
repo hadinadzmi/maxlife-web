@@ -14,7 +14,7 @@ type ToastItem = { id: string; message: string; type: "success" | "error" };
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { isAuthenticated, user: currentUser } = useAuth();
+  const { isAuthenticated, isInitializing, user: currentUser } = useAuth();
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -36,12 +36,13 @@ export default function SettingsPage() {
   }, [oldPassword, newPassword, confirmPassword]);
 
   useEffect(() => {
+    if (isInitializing) return;
     if (!isAuthenticated) {
       router.push("/login");
     }
-  }, [isAuthenticated, router]);
+  }, [isInitializing, isAuthenticated, router]);
 
-  if (!isAuthenticated) {
+  if (isInitializing || !isAuthenticated) {
     return null;
   }
 

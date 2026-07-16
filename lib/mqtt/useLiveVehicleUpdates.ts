@@ -3,9 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import mqtt from "mqtt";
 import type { MqttClient } from "mqtt";
-import { MqttLiveUpdatePayload } from "@/types/mqtt";
+import { MqttControllerTarget, MqttEvent, MqttLiveUpdatePayload, MqttTopicType } from "@/types/mqtt";
 
-const MQTT_BROKER_URL = process.env.NEXT_PUBLIC_MQTT_BROKER_URL ?? "ws://192.168.1.137:8083/mqtt";
+const MQTT_BROKER_URL = process.env.NEXT_PUBLIC_MQTT_BROKER_URL ?? "ws://192.168.4.85:8083/mqtt";
 const MQTT_TOPIC_PREFIX = process.env.NEXT_PUBLIC_MQTT_TOPIC_PREFIX ?? "maxlife/v1";
 const MQTT_USERNAME = process.env.NEXT_PUBLIC_MQTT_USERNAME;
 const MQTT_PASSWORD = process.env.NEXT_PUBLIC_MQTT_PASSWORD;
@@ -17,38 +17,152 @@ function mqttDebugLog(...args: unknown[]) {
   console.log("[MQTT]", ...args);
 }
 
+function unwrapQuotedString(input: unknown): string | undefined {
+  if (input === undefined || input === null) return undefined;
+  let value = String(input).trim();
+
+  // Some production payloads include nested quotes, e.g. "\"1\"".
+  for (let i = 0; i < 3; i += 1) {
+    const wrappedInDouble = value.startsWith('"') && value.endsWith('"');
+    const wrappedInSingle = value.startsWith("'") && value.endsWith("'");
+    if (!wrappedInDouble && !wrappedInSingle) break;
+    value = value.slice(1, -1).trim();
+  }
+
+  return value || undefined;
+}
+
+function getAnyProp(input: unknown, keys: string[]): unknown {
+  if (!input || typeof input !== "object") return undefined;
+  const source = input as Record<string, unknown>;
+
+  for (const key of keys) {
+    if (source[key] !== undefined) return source[key];
+  }
+
+  return undefined;
+}
+
 function isValidLatLng(input: unknown): input is { lat: number; lng: number } {
-  if (!input || typeof input !== "object") return false;
-  const lat = Number((input as { lat?: unknown }).lat);
-  const lng = Number((input as { lng?: unknown }).lng);
+  const lat = parseNumber(getAnyProp(input, ["lat", "latitude", "Lat", "LAT", "Latitude"]));
+  const lng = parseNumber(getAnyProp(input, ["lng", "lon", "longitude", "Lng", "LNG", "Longitude", "Lon", "_g"]));
+  if (lat === undefined || lng === undefined) return false;
   return Number.isFinite(lat) && Number.isFinite(lng);
 }
 
 function extractLatLng(input: unknown): { lat: number; lng: number } | undefined {
   if (!input || typeof input !== "object") return undefined;
 
-  const latCandidate = Number(
-    (input as { lat?: unknown; latitude?: unknown }).lat ??
-      (input as { lat?: unknown; latitude?: unknown }).latitude
-  );
-  const lngCandidate = Number(
-    (input as { lng?: unknown; lon?: unknown; longitude?: unknown }).lng ??
-      (input as { lng?: unknown; lon?: unknown; longitude?: unknown }).lon ??
-      (input as { lng?: unknown; lon?: unknown; longitude?: unknown }).longitude
-  );
+  const latCandidate = parseNumber(getAnyProp(input, ["lat", "latitude", "Lat", "LAT", "Latitude"]));
+  const lngCandidate = parseNumber(getAnyProp(input, ["lng", "lon", "longitude", "Lng", "LNG", "Longitude", "Lon", "_g"]));
 
-  if (!Number.isFinite(latCandidate) || !Number.isFinite(lngCandidate)) {
+  if (latCandidate === undefined || lngCandidate === undefined) {
     return undefined;
   }
 
   return { lat: latCandidate, lng: lngCandidate };
 }
 
-function parseLiveUpdatePayload(rawPayload: string): MqttLiveUpdatePayload | null {
+function parseTopicType(topic: string): MqttTopicType | null {
+  if (topic.endsWith("/telemetry")) return "telemetry";
+  if (topic.endsWith("/event")) return "event";
+  if (topic.endsWith("/seq")) return "seq";
+  return null;
+}
+
+function parseNumber(input: unknown): number | undefined {
+  const normalized = unwrapQuotedString(input);
+  if (normalized === undefined) return undefined;
+  const next = Number(normalized);
+  return Number.isFinite(next) ? next : undefined;
+}
+
+function parseJsonPayload(rawPayload: string): Record<string, unknown> | null {
   try {
-    const parsed = JSON.parse(rawPayload) as Partial<MqttLiveUpdatePayload>;
+    let parsed: unknown = JSON.parse(rawPayload);
+
+    if (typeof parsed === "string") {
+      parsed = JSON.parse(parsed);
+    }
 
     if (!parsed || typeof parsed !== "object") return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function parseControllerTargets(input: unknown): MqttControllerTarget[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+
+  const targets: MqttControllerTarget[] = [];
+
+  input.forEach((item) => {
+    if (typeof item === "string") {
+      const cid = unwrapQuotedString(item);
+      if (!cid) return;
+      targets.push({ cid });
+      return;
+    }
+
+    if (!item || typeof item !== "object") return;
+
+    const cid = unwrapQuotedString((item as { cid?: unknown }).cid);
+    if (!cid) return;
+
+    targets.push({
+      cid,
+      distance: parseNumber((item as { distance?: unknown }).distance),
+      eta: parseNumber((item as { eta?: unknown }).eta),
+      status:
+        unwrapQuotedString((item as { status?: unknown }).status),
+      dist: parseNumber((item as { dist?: unknown }).dist),
+      turn:
+        unwrapQuotedString((item as { turn?: unknown }).turn),
+      google_turn:
+        unwrapQuotedString((item as { google_turn?: unknown }).google_turn),
+      next_turn_distance: parseNumber((item as { next_turn_distance?: unknown }).next_turn_distance),
+      speed_mps: parseNumber((item as { speed_mps?: unknown }).speed_mps),
+      turn_threshold: parseNumber((item as { turn_threshold?: unknown }).turn_threshold),
+      type: parseNumber((item as { type?: unknown }).type),
+    });
+  });
+
+  return targets.length > 0 ? targets : undefined;
+}
+
+function parseMqttEvent(input: unknown): MqttEvent {
+  const normalized = String(unwrapQuotedString(input) ?? "").trim().toUpperCase();
+  switch (normalized) {
+    case "START":
+      return "START";
+    case "SEQUENCE":
+      return "SEQUENCE";
+    case "LIVE":
+      return "LIVE";
+    case "MOVING":
+      return "MOVING";
+    case "ARRIVING":
+      return "ARRIVING";
+    case "LEAVING":
+      return "LEAVING";
+    case "LEFT":
+      return "LEFT";
+    case "PASS":
+      return "PASS";
+    case "COMPLETED":
+      return "COMPLETED";
+    case "END":
+      return "END";
+    default:
+      return "MOVING";
+  }
+}
+
+function parseLiveUpdatePayload(rawPayload: string, topicType: MqttTopicType): MqttLiveUpdatePayload | null {
+  try {
+    const parsed = parseJsonPayload(rawPayload) as Partial<MqttLiveUpdatePayload> | null;
+    if (!parsed) return null;
 
     const directLocation = extractLatLng(parsed);
     const nestedLocation = isValidLatLng(parsed.location)
@@ -61,20 +175,37 @@ function parseLiveUpdatePayload(rawPayload: string): MqttLiveUpdatePayload | nul
 
     if (!hasStructuredFields && !resolvedLocation) return null;
 
+    const sequenceTargets = parseControllerTargets(
+      getAnyProp(parsed, ["targets", "controllers", "sequence", "controller_sequence"])
+    );
+
     return {
-      user_id: parsed.user_id ? String(parsed.user_id) : "telemetry",
-      session_id: parsed.session_id ? String(parsed.session_id) : "telemetry",
-      event: parsed.event ?? "MOVING",
-      timestamp: parsed.timestamp ? String(parsed.timestamp) : String(Date.now()),
+      topicType,
+      user_id: unwrapQuotedString(parsed.user_id) ?? "telemetry",
+      session_id: unwrapQuotedString(parsed.session_id) ?? "telemetry",
+      hospital_id: unwrapQuotedString(parsed.hospital_id),
+      vehicle_id: unwrapQuotedString(parsed.vehicle_id),
+      event: parseMqttEvent(parsed.event),
+      timestamp: unwrapQuotedString(parsed.timestamp) ?? String(Date.now()),
       location: resolvedLocation,
-      bearing: parsed.bearing ? Number(parsed.bearing) : undefined,
+      lat: resolvedLocation?.lat,
+      lng: resolvedLocation?.lng,
+      bearing: parseNumber(parsed.bearing),
       navigation: {
-        origin: isValidLatLng(parsed.navigation?.origin) ? parsed.navigation?.origin : undefined,
-        target: isValidLatLng(parsed.navigation?.target) ? parsed.navigation?.target : undefined,
-        distance: parsed.navigation?.distance ? String(parsed.navigation.distance) : undefined,
-        eta: parsed.navigation?.eta ? String(parsed.navigation.eta) : undefined,
+        origin: extractLatLng(parsed.navigation?.origin),
+        target: extractLatLng(parsed.navigation?.target),
+        distance:
+          parsed.navigation?.distance !== undefined ? unwrapQuotedString(parsed.navigation.distance) : undefined,
+        eta: parsed.navigation?.eta !== undefined ? unwrapQuotedString(parsed.navigation.eta) : undefined,
       },
-      controller_id: parsed.controller_id ? String(parsed.controller_id) : undefined,
+      controller_id: unwrapQuotedString(parsed.controller_id),
+      origin: unwrapQuotedString(parsed.origin),
+      targets: sequenceTargets,
+      status: unwrapQuotedString(parsed.status),
+      dist: parseNumber(parsed.dist),
+      eta: parseNumber(parsed.eta),
+      turn: unwrapQuotedString(parsed.turn),
+      type: parseNumber(parsed.type),
     };
   } catch {
     return null;
@@ -88,6 +219,9 @@ interface UseLiveVehicleUpdatesParams {
 
 export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
   const [latestMessage, setLatestMessage] = useState<MqttLiveUpdatePayload | null>(null);
+  const [latestTelemetryMessage, setLatestTelemetryMessage] = useState<MqttLiveUpdatePayload | null>(null);
+  const [latestEventMessage, setLatestEventMessage] = useState<MqttLiveUpdatePayload | null>(null);
+  const [latestSequenceMessage, setLatestSequenceMessage] = useState<MqttLiveUpdatePayload | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,9 +242,15 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
     return next || undefined;
   }, [params?.vehicleId]);
 
-  const resolvedTopic = useMemo(() => {
-    if (!normalizedHospitalId || !normalizedVehicleId) return "";
-    return `${MQTT_TOPIC_PREFIX}/${normalizedHospitalId}/${normalizedVehicleId}/telemetry`;
+
+  // Vehicle topics:
+  // - maxlife/v1/{hospital_id}/{vehicle_id}/telemetry
+  // - maxlife/v1/{hospital_id}/{vehicle_id}/event
+  // - maxlife/v1/{hospital_id}/{vehicle_id}/seq
+  const resolvedTopics = useMemo(() => {
+    if (!normalizedHospitalId || !normalizedVehicleId) return [] as string[];
+    const base = `${MQTT_TOPIC_PREFIX}/${normalizedHospitalId}/${normalizedVehicleId}`;
+    return [`${base}/telemetry`, `${base}/event`, `${base}/seq`];
   }, [normalizedHospitalId, normalizedVehicleId]);
 
   const isConfigured = useMemo(() => {
@@ -122,10 +262,10 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
     const hasPlaceholderTopicPrefix =
       !MQTT_TOPIC_PREFIX || MQTT_TOPIC_PREFIX.includes("<") || MQTT_TOPIC_PREFIX.includes("replace");
 
-    const hasTargetTopic = Boolean(resolvedTopic);
+    const hasTargetTopic = resolvedTopics.length > 0;
 
     return !hasPlaceholderBroker && !hasPlaceholderTopicPrefix && hasTargetTopic;
-  }, [resolvedTopic]);
+  }, [resolvedTopics]);
 
   const resolvedClientId = useMemo(() => {
     const base = (MQTT_CLIENT_ID || "maxlife-web").trim();
@@ -145,7 +285,10 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
 
   useEffect(() => {
     setLatestMessage(null);
-  }, [resolvedTopic]);
+    setLatestTelemetryMessage(null);
+    setLatestEventMessage(null);
+    setLatestSequenceMessage(null);
+  }, [resolvedTopics]);
 
   useEffect(() => {
     if (!isConfigured) return;
@@ -153,7 +296,7 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
     manualDisconnectRef.current = false;
 
     setError(null);
-    mqttDebugLog("Connecting", { broker: MQTT_BROKER_URL, topic: resolvedTopic, clientId: resolvedClientId });
+    mqttDebugLog("Connecting", { broker: MQTT_BROKER_URL, topics: resolvedTopics, clientId: resolvedClientId });
 
     const nextClient = mqtt.connect(MQTT_BROKER_URL, {
       reconnectPeriod: 1000,
@@ -169,14 +312,14 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
       setIsConnected(true);
       setError(null);
       mqttDebugLog("Connected");
-      nextClient.subscribe(resolvedTopic, { qos: 0 }, (subscriptionError) => {
+      nextClient.subscribe(resolvedTopics, { qos: 0 }, (subscriptionError) => {
         if (subscriptionError) {
           setError(`MQTT subscribe failed: ${subscriptionError.message}`);
           mqttDebugLog("Subscribe failed", subscriptionError.message);
           return;
         }
         setIsSubscribed(true);
-        mqttDebugLog("Subscribed", { topic: resolvedTopic, qos: 0 });
+        mqttDebugLog("Subscribed", { topics: resolvedTopics, qos: 0 });
       });
     };
 
@@ -195,12 +338,27 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
       mqttDebugLog("Error", mqttError.message);
     };
 
-    const handleMessage = (_topic: string, payloadBuffer: Buffer) => {
+    const handleMessage = (topic: string, payloadBuffer: Buffer) => {
       const rawPayload = payloadBuffer.toString();
-      mqttDebugLog("Message received", rawPayload);
-      const parsed = parseLiveUpdatePayload(rawPayload);
+      const topicType = parseTopicType(topic);
+      mqttDebugLog("Message received", { topic, payload: rawPayload });
+      if (!topicType) return;
+
+      const parsed = parseLiveUpdatePayload(rawPayload, topicType);
       if (!parsed) return;
+
       setLatestMessage(parsed);
+      if (topicType === "telemetry") {
+        setLatestTelemetryMessage(parsed);
+        return;
+      }
+
+      if (topicType === "seq") {
+        setLatestSequenceMessage(parsed);
+        return;
+      }
+
+      setLatestEventMessage(parsed);
     };
 
     nextClient.on("connect", handleConnect);
@@ -237,7 +395,7 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
       }
       disconnectClient(true);
     };
-  }, [isConfigured, resolvedClientId, resolvedTopic]);
+  }, [isConfigured, resolvedClientId, resolvedTopics]);
 
   useEffect(() => {
     if (isConfigured) return;
@@ -246,13 +404,17 @@ export function useLiveVehicleUpdates(params?: UseLiveVehicleUpdatesParams) {
 
   return {
     latestMessage,
+    latestTelemetryMessage,
+    latestEventMessage,
+    latestSequenceMessage,
     isConnected,
     isSubscribed,
     error,
     isConfigured,
     config: {
       brokerUrl: MQTT_BROKER_URL,
-      topic: resolvedTopic,
+      topic: resolvedTopics[0] ?? "",
+      topics: resolvedTopics,
     },
   };
 }

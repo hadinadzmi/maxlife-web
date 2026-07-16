@@ -36,7 +36,7 @@ type SortOrder = "asc" | "desc";
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { isAuthenticated, user: currentUser, logout } = useAuth();
+  const { isAuthenticated, isInitializing, user: currentUser, logout } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -105,6 +105,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
 
+    if (isInitializing) return;
     if (!isAuthenticated) {
       router.push("/login");
       return;
@@ -117,7 +118,7 @@ export default function DashboardPage() {
     };
 
     fetchData();
-  }, [isAuthenticated, router, currentUser]);
+  }, [isInitializing, isAuthenticated, router, currentUser]);
 
   const normalizeStatus = (value: unknown): 0 | 1 => {
     if (value === 1 || value === "1" || value === true) return 1;
@@ -435,7 +436,7 @@ export default function DashboardPage() {
     }
   };
 
-  if (!isAuthenticated) {
+  if (isInitializing || !isAuthenticated) {
     return null;
   }
 

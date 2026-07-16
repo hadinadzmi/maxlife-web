@@ -1,6 +1,7 @@
-export const API_BASE_URL = "http://192.168.1.137:8080/maxlife-rest/api/v1";
+// Development endpoint (old): http://192.168.1.137:8080/maxlife-rest/api/v1
+export const API_BASE_URL = "http://192.168.4.85:8080/maxlife-rest/api/v1";
 export const POLYLINE_API_BASE_URL =
-  process.env.NEXT_PUBLIC_POLYLINE_API_BASE_URL ?? "http://192.168.1.137:19082/api/v1";
+  process.env.NEXT_PUBLIC_POLYLINE_API_BASE_URL ?? "http://192.168.4.85:19082/api/v1";
 
 export function getAuthToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -45,11 +46,9 @@ export async function apiRequestWithBase<T>(
     if (!response.ok) {
       // Check for authentication errors (401 Unauthorized or 403 Forbidden)
       if (response.status === 401 || response.status === 403) {
-        // Token expired or invalid - clear storage and redirect to login
+        // Dispatch an event so AuthContext can clear state and redirect
         if (typeof window !== "undefined") {
-          localStorage.removeItem("maxlife_user");
-          localStorage.removeItem("maxlife_token");
-          window.location.href = "/login";
+          window.dispatchEvent(new Event("auth:unauthorized"));
         }
       }
       const errorText = await response.text();
